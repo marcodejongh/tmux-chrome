@@ -1,0 +1,11 @@
+{{ if eq .chezmoi.os "darwin" -}}
+#!/bin/bash
+# (Re)load the tmux-main LaunchAgent whenever its plist changes.
+# plist hash: {{ include "private_Library/LaunchAgents/com.marcodejongh.tmux-main.plist" | sha256sum }}
+set -u
+PLIST="$HOME/Library/LaunchAgents/com.marcodejongh.tmux-main.plist"
+DOMAIN="gui/$(id -u)"
+launchctl bootout "$DOMAIN/com.marcodejongh.tmux-main" 2>/dev/null || true
+launchctl bootstrap "$DOMAIN" "$PLIST" || echo "Warning: could not bootstrap tmux-main agent"
+launchctl enable "$DOMAIN/com.marcodejongh.tmux-main" 2>/dev/null || true
+{{ end -}}

@@ -1,0 +1,8 @@
+#!/bin/bash
+# Install/update tmux plugins whenever the tmux config changes.
+# tmux.conf hash: {{ include "dot_tmux.conf" | sha256sum }}
+set -u
+if [ -x "$HOME/.tmux/plugins/tpm/bin/install_plugins" ]; then
+    echo "Installing tmux plugins"
+    "$HOME/.tmux/plugins/tpm/bin/install_plugins" || echo "Warning: tpm install_plugins failed"
+fi

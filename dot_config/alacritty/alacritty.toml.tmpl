@@ -1,0 +1,39 @@
+{{ if eq .chezmoi.os "darwin" -}}
+[window]
+option_as_alt = "Both"
+
+{{ end -}}
+[font.normal]
+family = "MesloLGS NF"
+
+[hints]
+alphabet = "jfkdls;ahgurieowpq"
+
+{{ if eq .chezmoi.os "darwin" -}}
+[[keyboard.bindings]]
+key = "W"
+mods = "Alt"
+chars = "\u001bw"
+{{ else -}}
+# GitHub PR refs: "#1234" (focused pane's repo) or "owner/repo#1234"
+[[hints.enabled]]
+regex = '(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+'
+post_processing = true
+command = { program = "{{ .chezmoi.homeDir }}/bin/gh-pr-open" }
+mouse = { enabled = true, mods = "Control" }
+binding = { key = "P", mods = "Control|Shift" }
+{{ end }}
+# Plain http(s) links (replaces Alacritty's built-in default URL hint, which
+# defining [hints] otherwise removes)
+[[hints.enabled]]
+regex = 'https?://[^\s<>"(){}\[\]]+'
+hyperlinks = true
+post_processing = true
+{{ if eq .chezmoi.os "darwin" -}}
+command = "open"
+mouse = { enabled = true, mods = "Command" }
+{{ else -}}
+command = "xdg-open"
+mouse = { enabled = true, mods = "Control" }
+{{ end -}}
+binding = { key = "U", mods = "Control|Shift" }

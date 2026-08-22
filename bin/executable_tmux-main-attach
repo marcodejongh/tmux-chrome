@@ -84,4 +84,12 @@ if ! wait_for_session 24; then
   exit 1
 fi
 
+# Attach via a session GROUP: every client gets its own grouped session
+# (shared windows, independent current-window), so two terminals never mirror
+# each other. Grouped sessions self-destroy on detach; the base session created
+# by the launchd service keeps the group's windows alive.
+if "$tmux_bin" -L "$socket_name" has-session -t "$session_name" >/dev/null 2>&1; then
+  exec "$tmux_bin" -L "$socket_name" new-session -t "$session_name" \; set-option destroy-unattached on
+fi
+
 exec "$tmux_bin" -L "$socket_name" new-session -A -s "$session_name"
