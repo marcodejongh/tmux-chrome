@@ -1,7 +1,7 @@
 {{ if eq .chezmoi.os "darwin" -}}
 #!/bin/bash
 # (Re)load the tmux-main LaunchAgent whenever its plist changes.
-# plist hash: {{ include "private_Library/LaunchAgents/com.marcodejongh.tmux-main.plist" | sha256sum }}
+# plist hash: {{ include "private_Library/LaunchAgents/com.marcodejongh.tmux-main.plist.tmpl" | sha256sum }}
 set -u
 PLIST="$HOME/Library/LaunchAgents/com.marcodejongh.tmux-main.plist"
 DOMAIN="gui/$(id -u)"
