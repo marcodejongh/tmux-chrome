@@ -6,6 +6,10 @@ set -u
 PLIST="$HOME/Library/LaunchAgents/com.marcodejongh.tmux-main.plist"
 DOMAIN="gui/$(id -u)"
 launchctl bootout "$DOMAIN/com.marcodejongh.tmux-main" 2>/dev/null || true
-launchctl bootstrap "$DOMAIN" "$PLIST" || echo "Warning: could not bootstrap tmux-main agent"
+sleep 1   # let the old server release the socket before the new one spawns
+if ! launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null; then
+    sleep 2
+    launchctl bootstrap "$DOMAIN" "$PLIST" || echo "Warning: could not bootstrap tmux-main agent"
+fi
 launchctl enable "$DOMAIN/com.marcodejongh.tmux-main" 2>/dev/null || true
 {{ end -}}
