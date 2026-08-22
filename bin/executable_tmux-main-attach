@@ -44,15 +44,12 @@ if [[ "${TMUX_MAIN_NO_AUTO_ATTACH:-}" == "1" ]]; then
   exec "${SHELL:-/bin/zsh}" -l
 fi
 
-# The launchd service runs a bare foreground server (tmux -D forbids a
-# command), so we wait for the SERVER, not for any particular session — the
-# 'main' session is created below with new-session -A.
-wait_for_server() {
+wait_for_session() {
   local attempts="${1:-20}"
   local attempt=0
 
   while (( attempt < attempts )); do
-    if "$tmux_bin" -L "$socket_name" list-sessions >/dev/null 2>&1; then
+    if "$tmux_bin" -L "$socket_name" has-session -t "$session_name" >/dev/null 2>&1; then
       return 0
     fi
     (( attempt += 1 ))
@@ -73,26 +70,18 @@ start_launch_agent() {
   launchctl kickstart "$domain/$label" >/dev/null 2>&1 || true
 }
 
-if ! "$tmux_bin" -L "$socket_name" list-sessions >/dev/null 2>&1; then
+if ! "$tmux_bin" -L "$socket_name" has-session -t "$session_name" >/dev/null 2>&1; then
   start_launch_agent || true
 fi
 
-if ! wait_for_server 24; then
+if ! wait_for_session 24; then
   if [[ -n "${SSH_CONNECTION:-}" ]]; then
     print -u2 "tmux service '$label' is not available. Log in locally and run: launchctl bootstrap gui/$(id -u) '$plist'"
     exit 1
   fi
 
-  print -u2 "tmux service '$label' server did not come up. Check ~/Library/Logs/tmux-main.err.log"
+  print -u2 "tmux service '$label' did not create session '$session_name'. Check ~/Library/Logs/tmux-main.err.log"
   exit 1
-fi
-
-# Attach via a session GROUP: every client gets its own grouped session
-# (shared windows, independent current-window), so two terminals never mirror
-# each other. Grouped sessions self-destroy on detach; the base session created
-# by the launchd service keeps the group's windows alive.
-if "$tmux_bin" -L "$socket_name" has-session -t "$session_name" >/dev/null 2>&1; then
-  exec "$tmux_bin" -L "$socket_name" new-session -t "$session_name" \; set-option destroy-unattached on
 fi
 
 exec "$tmux_bin" -L "$socket_name" new-session -A -s "$session_name"
