@@ -70,6 +70,19 @@ an existing settings file without replacing unrelated hooks. Each integration
 activates when its corresponding agent is present; the installer does not
 install the agent products themselves.
 
+### Git worktree helpers
+
+Installs zsh functions for creating grouped bare clones, switching worktrees,
+and starting Claude Code or Codex in a fresh detached worktree. It also installs
+an existing-clone converter whose default invocation is a non-mutating dry run.
+Claude Code and Codex remain optional and are checked only when their respective
+commands are used.
+
+The installer adds one marked, idempotent source block to `.zshrc` without
+taking ownership of the rest of that file. Read the
+[grouped worktree guide](git-worktrees.md) for command syntax and conversion
+safety checks.
+
 ### macOS main service
 
 Makes launchd own the long-lived `tmux -D -L main` server instead of making it
