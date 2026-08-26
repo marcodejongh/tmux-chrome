@@ -27,9 +27,9 @@ metadata_options=(
 
 usage() {
   printf '%s\n' \
-    "usage: tmux-undo-close close-pane <pane-id> [client-id]" \
-    "       tmux-undo-close close-window <window-id> [client-id]" \
-    "       tmux-undo-close restore [client-id]" \
+    "usage: tmux-undo-close close-pane <pane-id> [client-name]" \
+    "       tmux-undo-close close-window <window-id> [client-name]" \
+    "       tmux-undo-close restore [client-name]" \
     "       tmux-undo-close expire <token>" >&2
   exit 2
 }
@@ -67,11 +67,17 @@ session_exists() {
 }
 
 window_exists() {
-  "$tmux_bin" display-message -p -t "$1" '#{window_id}' >/dev/null 2>&1
+  local resolved
+
+  resolved="$("$tmux_bin" display-message -p -t "$1" '#{window_id}' 2>/dev/null || true)"
+  [[ -n "$resolved" ]]
 }
 
 pane_exists() {
-  "$tmux_bin" display-message -p -t "$1" '#{pane_id}' >/dev/null 2>&1
+  local resolved
+
+  resolved="$("$tmux_bin" display-message -p -t "$1" '#{pane_id}' 2>/dev/null || true)"
+  [[ -n "$resolved" ]]
 }
 
 format_value() {
@@ -315,7 +321,11 @@ focus_restored() {
   fi
 
   if [[ -n "$client" ]]; then
-    "$tmux_bin" switch-client -c "$client" -t "$pane" ${zoomed:+-Z} 2>/dev/null || true
+    if [[ "$zoomed" == "1" ]]; then
+      "$tmux_bin" switch-client -Z -c "$client" -t "$pane" 2>/dev/null || true
+    else
+      "$tmux_bin" switch-client -c "$client" -t "$pane" 2>/dev/null || true
+    fi
   fi
 }
 
