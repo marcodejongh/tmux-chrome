@@ -98,10 +98,33 @@ else
 fi
 
 "$tmux_bin" list-panes -aF '#{session_name}	#{window_index}	#{pane_index}	#{window_bell_flag}	#{window_activity_flag}	#{window_name}	#{pane_current_command}	#{pane_current_path}	#{@agent_title}	#{pane_title}	#{pane_id}	#{@pane_switcher_last_used}' >"$panes_file"
+# Branch/PR columns are decorative: never let a slow or wedged cache read stop
+# the menu from opening. Give it a hard deadline and fall back to bare paths.
+read_cache_with_deadline() {
+  local deadline="${TMUX_PR_CACHE_TIMEOUT:-3}"
+
+  if command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$deadline" "$@" >"$worktree_cache_file" 2>/dev/null || true
+  elif command -v timeout >/dev/null 2>&1; then
+    timeout "$deadline" "$@" >"$worktree_cache_file" 2>/dev/null || true
+  elif command -v perl >/dev/null 2>&1; then
+    # macOS has no coreutils timeout by default; perl's alarm is equivalent and
+    # leaves no orphaned sleep holding the pipe open.
+    perl -e 'alarm shift; exec @ARGV or exit 127' "$deadline" "$@" \
+      >"$worktree_cache_file" 2>/dev/null || true
+  else
+    "$@" >"$worktree_cache_file" 2>/dev/null || true
+  fi
+}
+
 if [[ -x "$pr_cache_bin" ]]; then
-  "$pr_cache_bin" read-cache >"$worktree_cache_file" 2>/dev/null || true
+  read_cache_with_deadline "$pr_cache_bin" read-cache
+  # Keep the cache from accumulating dead worktrees, which is what made this
+  # read slow enough to blank the menu in the first place.
+  ("$pr_cache_bin" prune </dev/null >/dev/null 2>&1 &)
 elif command -v tmux-pr-cache >/dev/null 2>&1; then
-  tmux-pr-cache read-cache >"$worktree_cache_file" 2>/dev/null || true
+  read_cache_with_deadline tmux-pr-cache read-cache
+  (tmux-pr-cache prune </dev/null >/dev/null 2>&1 &)
 fi
 
 # Optionally make pane scrollback searchable. Keep it in a hidden fzf field so

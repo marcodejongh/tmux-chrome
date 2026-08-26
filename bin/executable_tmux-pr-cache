@@ -156,21 +156,60 @@ warm_tmux() {
     done
 }
 
+# Emit root<TAB>branch<TAB>pr for every cache entry, in a single awk pass over all
+# files. Reading each field with its own subshell costs three forks per entry,
+# which turns a few thousand stale entries into minutes of wall clock.
+scan_cache_files() {
+  find "$cache_dir" -maxdepth 1 -type f ! -name '*.tmp.*' -print0 2>/dev/null |
+    xargs -0 awk '
+      function flush() {
+        if (root != "" && branch != "") {
+          printf "%s\t%s\t%s\n", root, branch, pr
+        }
+        root = ""; branch = ""; pr = ""
+      }
+      FNR == 1 { flush() }
+      $1 == "root"   { root   = substr($0, length($1) + 2) }
+      $1 == "branch" { branch = substr($0, length($1) + 2) }
+      $1 == "pr"     { pr     = substr($0, length($1) + 2) }
+      END { flush() }
+    ' 2>/dev/null
+}
+
 read_cache() {
-  local cache_file root branch pr_text
+  local root branch pr_text
 
   [[ -d "$cache_dir" ]] || return 0
 
-  for cache_file in "$cache_dir"/*; do
-    [[ -f "$cache_file" ]] || continue
-
-    root="$(cache_field root "$cache_file" 2>/dev/null || true)"
-    branch="$(cache_field branch "$cache_file" 2>/dev/null || true)"
-    pr_text="$(cache_field pr "$cache_file" 2>/dev/null || true)"
-    [[ -n "$root" && -n "$branch" ]] || continue
-
+  # Skip entries whose worktree is gone (throwaway agent worktrees under $TMPDIR
+  # churn constantly). `-d` is a shell builtin, so this stays fork-free.
+  while IFS=$'\t' read -r root branch pr_text; do
+    [[ -d "$root" ]] || continue
     printf "%s\t%s\t%s\n" "$root" "$branch" "$pr_text"
-  done
+  done < <(scan_cache_files)
+}
+
+# Delete cache entries whose worktree no longer exists. Without this the cache
+# grows without bound and read-cache slows down linearly.
+prune_cache() {
+  local cache_file root removed=0
+
+  [[ -d "$cache_dir" ]] || return 0
+
+  # Single pruner at a time; concurrent runs would just fight over the same files.
+  lock_dir="$cache_dir/.prune.lock"
+  mkdir "$lock_dir" 2>/dev/null || return 0
+  trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
+
+  while IFS= read -r -d '' cache_file; do
+    root="$(cache_field root "$cache_file" 2>/dev/null || true)"
+    if [[ -z "$root" || ! -d "$root" ]]; then
+      rm -f "$cache_file"
+      removed=$((removed + 1))
+    fi
+  done < <(find "$cache_dir" -maxdepth 1 -type f -print0 2>/dev/null)
+
+  printf "pruned %s stale entries\n" "$removed"
 }
 
 usage() {
@@ -181,6 +220,7 @@ commands:
   refresh-path <cwd>  Refresh the cached branch and PR metadata for a path
   warm-tmux           Refresh cache entries for all current tmux pane paths
   read-cache          Print cached worktree rows as root<TAB>branch<TAB>pr
+  prune               Delete cache entries whose worktree no longer exists
 USAGE
 }
 
@@ -193,6 +233,9 @@ case "${1:-}" in
     ;;
   read-cache)
     read_cache
+    ;;
+  prune)
+    prune_cache
     ;;
   *)
     usage >&2
