@@ -109,6 +109,8 @@ if [[ "$do_preview" == "1" ]]; then
   )
 fi
 
+selection=''
+fzf_status=0
 selection="$(
   awk -F '\t' -v current_pane="$current_pane" -v worktree_cache_file="$worktree_cache_file" -v agents_only="$agents_only" -v stash_session="$stash_session" '
       BEGIN {
@@ -249,7 +251,20 @@ selection="$(
       --prompt="$fzf_prompt" \
       "${fzf_preview[@]+"${fzf_preview[@]}"}" \
       --header=$'Enter: switch  Esc: cancel  attention first, newest within each group\nstate  title  |  branch/worktree  |  pull request  |  target'
-)"
+)" || fzf_status=$?
+
+case "$fzf_status" in
+  0) ;;
+  1 | 130) exit 0 ;;
+  *)
+    if [[ -n "$client" ]]; then
+      "$tmux_bin" display-message -c "$client" "Pane switcher failed (fzf exit $fzf_status)" 2>/dev/null || true
+    else
+      "$tmux_bin" display-message "Pane switcher failed (fzf exit $fzf_status)" 2>/dev/null || true
+    fi
+    exit 1
+    ;;
+esac
 
 if [[ -z "${selection:-}" ]]; then
   exit 0
