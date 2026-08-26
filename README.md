@@ -28,43 +28,38 @@ See the complete [shortcut guide](docs/shortcuts.md).
 
 ## Safe installation
 
-Requirements: [chezmoi](https://www.chezmoi.io/), tmux 3.4 or newer,
-Alacritty, fzf, Git, Python 3, and the `MesloLGS NF` font.
-
 ```sh
 git clone https://github.com/marcodejongh/tmux-chrome.git
 cd tmux-chrome
 ./scripts/install
 ```
 
-That command only previews the changes. Review the diff, then apply
-interactively:
+The guided installer explains four steps before doing them:
 
-```sh
-./scripts/install --apply
-```
+1. Check and, with permission, install chezmoi, tmux 3.4+, Alacritty,
+   fzf, Git, Python 3, and MesloLGS NF.
+2. Explain the platform integrations and recommend enabling all of them.
+3. Render an isolated chezmoi source and show the complete diff without
+   changing configuration.
+4. Ask once more before applying the reviewed files interactively.
 
 The installer uses this checkout as an alternate chezmoi source. It does not
 replace or initialize your existing dotfiles source. Existing destination
-files are never force-overwritten.
+files are never force-overwritten. Prerequisite packages approved in Step 1
+are installed before the configuration preview; declining Step 4 leaves the
+previewed configuration unapplied.
 
-Read [installation and optional features](docs/install.md) before enabling
-machine-specific integrations.
+Read the [guided installation details](docs/install.md) for the package-manager
+commands and the explanation shown for every integration.
 
 ## Optional integrations
 
-The portable Chrome-like workflow is the default. Enable integrations with a
-repeatable flag:
-
-```sh
-./scripts/install --enable host-colors --enable agent-titles
-./scripts/install --enable host-colors --enable agent-titles --apply
-```
-
-Available features are `host-colors`, `agent-titles`, `mac-main-service`,
-`github-pr-hints`, and `remote-clipboard`. The last option allows remote
-applications to write to the local clipboard through OSC 52, so it should be
-enabled deliberately.
+The recommended interactive choice enables every integration available on the
+current operating system: host colors, agent pane titles, the macOS main
+service, Linux GitHub PR hints, and the Linux remote clipboard. Choosing a
+custom install exposes individual yes/no prompts instead. The remote clipboard
+allows remote applications to write to the local clipboard through OSC 52, so
+the installer includes a security explanation before selection.
 
 ## Generated configuration, editable documentation
 
