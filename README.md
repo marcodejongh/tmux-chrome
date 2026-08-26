@@ -23,6 +23,7 @@ users to memorize tmux's vocabulary first.
 - Closed panes and windows remain restorable for one minute.
 - Pane grouping, layouts, zoom, movement, and attention are accessible without
   learning dozens of prefix commands.
+- Optional zsh helpers create, reshape, and navigate grouped Git worktrees.
 
 See the complete [shortcut guide](docs/shortcuts.md).
 
@@ -62,10 +63,12 @@ commands and the explanation shown for every integration.
 
 The recommended interactive choice enables every integration available on the
 current operating system: host colors, agent pane titles, the macOS main
-service, Linux GitHub PR hints, and the Linux remote clipboard. Choosing a
-custom install exposes individual yes/no prompts instead. The remote clipboard
-allows remote applications to write to the local clipboard through OSC 52, so
-the installer includes a security explanation before selection.
+service, Linux GitHub PR hints, the Linux remote clipboard, and zsh Git
+worktree helpers. Choosing a custom install exposes individual yes/no prompts
+instead. The remote clipboard allows remote applications to write to the local
+clipboard through OSC 52, so the installer includes a security explanation
+before selection. See the [grouped worktree guide](docs/git-worktrees.md) for
+the Git commands and the guarded existing-clone conversion.
 
 ## Generated configuration, editable documentation
 
