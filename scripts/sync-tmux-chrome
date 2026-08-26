@@ -62,8 +62,9 @@ source_sha="$(git -C "$source_root" rev-parse HEAD)"
 }
 
 filter_paths="$source_root/scripts/tmux-chrome-filter-paths"
+history_filter_paths="$source_root/scripts/tmux-chrome-filter-paths-history"
 replacements="$source_root/scripts/tmux-chrome-replacements.txt"
-[[ -f "$filter_paths" && -f "$replacements" && -f "$source_root/.mailmap" ]] || {
+[[ -f "$filter_paths" && -f "$history_filter_paths" && -f "$replacements" && -f "$source_root/.mailmap" ]] || {
   printf '%s\n' 'Run this command from the private dotfiles source repository.' >&2
   exit 1
 }
@@ -90,10 +91,12 @@ trap cleanup EXIT
 git clone --no-local --single-branch --branch main "$source_root" "$output"
 
 filter_args=()
-while IFS= read -r path; do
-  [[ -n "$path" && "${path:0:1}" != '#' ]] || continue
-  filter_args+=(--path "$path")
-done <"$filter_paths"
+for path_manifest in "$filter_paths" "$history_filter_paths"; do
+  while IFS= read -r path; do
+    [[ -n "$path" && "${path:0:1}" != '#' ]] || continue
+    filter_args+=(--path "$path")
+  done <"$path_manifest"
+done
 
 (
   cd "$output"
