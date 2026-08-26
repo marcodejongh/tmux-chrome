@@ -1,0 +1,470 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tmux_bin="${TMUX_BIN:-tmux}"
+stash_session="${TMUX_UNDO_CLOSE_SESSION:-__tmux_closed__}"
+ttl_seconds="${TMUX_UNDO_CLOSE_TTL:-60}"
+lock_name="tmux-undo-close"
+script_path="${BASH_SOURCE[0]}"
+lock_held=0
+notify_client=""
+created_holder=""
+
+metadata_options=(
+  @tmux_undo_close_token
+  @tmux_undo_close_seq
+  @tmux_undo_close_expires
+  @tmux_undo_close_kind
+  @tmux_undo_close_source_session
+  @tmux_undo_close_source_group
+  @tmux_undo_close_source_window
+  @tmux_undo_close_source_index
+  @tmux_undo_close_source_name
+  @tmux_undo_close_source_layout
+  @tmux_undo_close_source_zoomed
+  @tmux_undo_close_source_active_pane
+)
+
+usage() {
+  printf '%s\n' \
+    "usage: tmux-undo-close close-pane <pane-id> [client-id]" \
+    "       tmux-undo-close close-window <window-id> [client-id]" \
+    "       tmux-undo-close restore [client-id]" \
+    "       tmux-undo-close expire <token>" >&2
+  exit 2
+}
+
+if [[ ! "$ttl_seconds" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'tmux-undo-close: TMUX_UNDO_CLOSE_TTL must be a positive integer\n' >&2
+  exit 2
+fi
+
+unlock() {
+  if [[ "$lock_held" == "1" ]]; then
+    "$tmux_bin" wait-for -U "$lock_name" 2>/dev/null || true
+    lock_held=0
+  fi
+}
+
+trap unlock EXIT INT TERM
+
+lock() {
+  "$tmux_bin" wait-for -L "$lock_name"
+  lock_held=1
+}
+
+notify() {
+  local message="$1"
+
+  if [[ -n "$notify_client" ]]; then
+    "$tmux_bin" display-message -c "$notify_client" "$message" 2>/dev/null && return 0
+  fi
+  "$tmux_bin" display-message "$message" 2>/dev/null || true
+}
+
+session_exists() {
+  "$tmux_bin" has-session -t "=$1" 2>/dev/null
+}
+
+window_exists() {
+  "$tmux_bin" display-message -p -t "$1" '#{window_id}' >/dev/null 2>&1
+}
+
+pane_exists() {
+  "$tmux_bin" display-message -p -t "$1" '#{pane_id}' >/dev/null 2>&1
+}
+
+format_value() {
+  "$tmux_bin" display-message -p -t "$1" "$2"
+}
+
+window_option() {
+  "$tmux_bin" show-option -wqv -t "$1" "$2" 2>/dev/null || true
+}
+
+set_window_option() {
+  "$tmux_bin" set-option -wq -t "$1" "$2" "$3"
+}
+
+clear_metadata() {
+  local window="$1"
+  local option
+
+  for option in "${metadata_options[@]}"; do
+    "$tmux_bin" set-option -wqu -t "$window" "$option" 2>/dev/null || true
+  done
+}
+
+ensure_stash() {
+  local marker
+
+  created_holder=""
+  if session_exists "$stash_session"; then
+    marker="$("$tmux_bin" show-option -qv -t "=$stash_session" @tmux_undo_close_stash 2>/dev/null || true)"
+    if [[ "$marker" != "1" ]]; then
+      notify "Cannot use tmux session '$stash_session': it is not an undo-close stash"
+      return 1
+    fi
+    return 0
+  fi
+
+  "$tmux_bin" new-session -d -s "$stash_session" -n __holder__ 'sleep 86400'
+  "$tmux_bin" set-option -q -t "=$stash_session" @tmux_undo_close_stash 1
+  created_holder="$(format_value "$stash_session:__holder__" '#{window_id}')"
+}
+
+remove_holder() {
+  if [[ -n "$created_holder" ]] && window_exists "$created_holder"; then
+    "$tmux_bin" kill-window -t "$created_holder"
+  fi
+  created_holder=""
+}
+
+next_sequence() {
+  local current
+
+  current="$("$tmux_bin" show-option -gqv @tmux_undo_close_seq 2>/dev/null || true)"
+  if [[ ! "$current" =~ ^[0-9]+$ ]]; then
+    current=0
+  fi
+  current=$((current + 1))
+  "$tmux_bin" set-option -gq @tmux_undo_close_seq "$current"
+  printf '%s\n' "$current"
+}
+
+record_metadata() {
+  local parked_window="$1"
+  local token="$2"
+  local sequence="$3"
+  local expires="$4"
+  local kind="$5"
+  local source_session="$6"
+  local source_group="$7"
+  local source_window="$8"
+  local source_index="$9"
+  shift 9
+  local source_name="$1"
+  local source_layout="$2"
+  local source_zoomed="$3"
+  local source_active_pane="$4"
+
+  set_window_option "$parked_window" @tmux_undo_close_token "$token"
+  set_window_option "$parked_window" @tmux_undo_close_seq "$sequence"
+  set_window_option "$parked_window" @tmux_undo_close_expires "$expires"
+  set_window_option "$parked_window" @tmux_undo_close_kind "$kind"
+  set_window_option "$parked_window" @tmux_undo_close_source_session "$source_session"
+  set_window_option "$parked_window" @tmux_undo_close_source_group "$source_group"
+  set_window_option "$parked_window" @tmux_undo_close_source_window "$source_window"
+  set_window_option "$parked_window" @tmux_undo_close_source_index "$source_index"
+  set_window_option "$parked_window" @tmux_undo_close_source_name "$source_name"
+  set_window_option "$parked_window" @tmux_undo_close_source_layout "$source_layout"
+  set_window_option "$parked_window" @tmux_undo_close_source_zoomed "$source_zoomed"
+  set_window_option "$parked_window" @tmux_undo_close_source_active_pane "$source_active_pane"
+}
+
+schedule_expiry() {
+  local token="$1"
+  local command
+
+  # Chezmoi source files are intentionally non-executable; invoking through
+  # bash works both from the source tree during tests and after installation.
+  printf -v command 'bash %q expire %q' "$script_path" "$token"
+  "$tmux_bin" run-shell -b -d "$ttl_seconds" "$command"
+}
+
+renumber_session() {
+  local session="$1"
+
+  if session_exists "$session"; then
+    "$tmux_bin" move-window -r -t "=$session" 2>/dev/null || true
+  fi
+}
+
+close_target() {
+  local requested_kind="$1"
+  local target="$2"
+  local source_session source_group source_window source_index source_name
+  local source_layout source_zoomed source_active_pane window_panes session_windows
+  local sequence now expires token parked_window stored_kind
+
+  notify_client="${3:-}"
+  lock
+
+  source_session="$(format_value "$target" '#{session_name}')"
+  if [[ "$source_session" == "$stash_session" ]]; then
+    notify 'That pane or window is already waiting to be restored'
+    return 1
+  fi
+
+  source_group="$(format_value "$target" '#{session_group}')"
+  source_window="$(format_value "$target" '#{window_id}')"
+  source_index="$(format_value "$target" '#{window_index}')"
+  source_name="$(format_value "$target" '#{window_name}')"
+  source_layout="$(format_value "$target" '#{window_layout}')"
+  source_zoomed="$(format_value "$target" '#{window_zoomed_flag}')"
+  source_active_pane="$(format_value "$target" '#{pane_id}')"
+  window_panes="$(format_value "$target" '#{window_panes}')"
+  session_windows="$(format_value "$target" '#{session_windows}')"
+
+  if [[ "$requested_kind" == "pane" && "$window_panes" == "1" && "$session_windows" == "1" ]]; then
+    notify 'Final pane cannot be parked; use the confirmation shown by the key binding'
+    return 1
+  fi
+  if [[ "$requested_kind" == "window" && "$session_windows" == "1" ]]; then
+    notify 'Final window cannot be parked; use the confirmation shown by the key binding'
+    return 1
+  fi
+
+  sequence="$(next_sequence)"
+  now="$(date +%s)"
+  expires=$((now + ttl_seconds))
+  token="${sequence}-${now}-$$"
+
+  ensure_stash
+
+  if [[ "$requested_kind" == "pane" && "$window_panes" -gt 1 ]]; then
+    stored_kind="pane"
+    parked_window="$("$tmux_bin" break-pane -d -s "$target" -t "$stash_session:" -n "closed-$sequence" -P -F '#{window_id}')"
+  else
+    stored_kind="window"
+    parked_window="$source_window"
+    "$tmux_bin" move-window -d -s "$source_window" -t "$stash_session:"
+    renumber_session "$source_session"
+  fi
+
+  record_metadata \
+    "$parked_window" "$token" "$sequence" "$expires" "$stored_kind" \
+    "$source_session" "$source_group" "$source_window" "$source_index" \
+    "$source_name" "$source_layout" "$source_zoomed" "$source_active_pane"
+  remove_holder
+  unlock
+
+  schedule_expiry "$token"
+  if [[ "$stored_kind" == "pane" ]]; then
+    notify 'Pane closed — press ⌘⇧T within 60 seconds to restore it'
+  else
+    notify 'Window closed — press ⌘⇧T within 60 seconds to restore it'
+  fi
+}
+
+find_client_session() {
+  local client="$1"
+
+  if [[ -n "$client" ]]; then
+    "$tmux_bin" display-message -p -c "$client" '#{session_name}' 2>/dev/null && return 0
+  fi
+  "$tmux_bin" display-message -p '#{session_name}' 2>/dev/null || true
+}
+
+resolve_restore_session() {
+  local source_group="$1"
+  local source_session="$2"
+  local client="$3"
+  local fallback
+
+  if [[ -n "$source_group" ]] && session_exists "$source_group"; then
+    printf '%s\n' "$source_group"
+    return 0
+  fi
+  if session_exists "$source_session"; then
+    printf '%s\n' "$source_session"
+    return 0
+  fi
+
+  fallback="$(find_client_session "$client")"
+  if [[ -n "$fallback" ]] && session_exists "$fallback"; then
+    printf '%s\n' "$fallback"
+    return 0
+  fi
+  return 1
+}
+
+move_window_to_position() {
+  local source_window="$1"
+  local target_session="$2"
+  local desired_index="$3"
+  local base_index previous_index
+
+  base_index="$("$tmux_bin" show-option -qv -t "=$target_session" base-index 2>/dev/null || true)"
+  if [[ ! "$base_index" =~ ^[0-9]+$ ]]; then
+    base_index=1
+  fi
+
+  if window_exists "=$target_session:$desired_index"; then
+    previous_index=$((desired_index - 1))
+    if [[ "$desired_index" -gt "$base_index" ]] && window_exists "=$target_session:$previous_index"; then
+      "$tmux_bin" move-window -a -d -s "$source_window" -t "=$target_session:$previous_index"
+    else
+      "$tmux_bin" move-window -b -d -s "$source_window" -t "=$target_session:$desired_index"
+    fi
+  else
+    "$tmux_bin" move-window -d -s "$source_window" -t "=$target_session:$desired_index"
+  fi
+  renumber_session "$target_session"
+}
+
+focus_restored() {
+  local client="$1"
+  local pane="$2"
+  local zoomed="$3"
+
+  if [[ "$zoomed" == "1" ]]; then
+    if [[ "$(format_value "$pane" '#{window_zoomed_flag}')" != "1" ]]; then
+      "$tmux_bin" resize-pane -Z -t "$pane" 2>/dev/null || true
+    fi
+  fi
+
+  if [[ -n "$client" ]]; then
+    "$tmux_bin" switch-client -c "$client" -t "$pane" ${zoomed:+-Z} 2>/dev/null || true
+  fi
+}
+
+remaining_count() {
+  local now="$1"
+  local count=0
+  local window sequence expires token
+
+  if ! session_exists "$stash_session"; then
+    printf '0\n'
+    return 0
+  fi
+
+  while read -r window sequence expires token; do
+    if [[ "$sequence" =~ ^[0-9]+$ && "$expires" =~ ^[0-9]+$ && -n "$token" && "$expires" -gt "$now" ]]; then
+      count=$((count + 1))
+    fi
+  done < <("$tmux_bin" list-windows -t "=$stash_session" -F '#{window_id} #{@tmux_undo_close_seq} #{@tmux_undo_close_expires} #{@tmux_undo_close_token}')
+  printf '%s\n' "$count"
+}
+
+restore_latest() {
+  local client="${1:-}"
+  local now window sequence expires token
+  local selected_window="" selected_sequence=-1 selected_token=""
+  local expired_windows=()
+  local kind source_session source_group source_window source_index source_name
+  local source_layout source_zoomed source_active_pane target_session parked_pane destination_pane
+  local restored_pane remaining expired_window
+
+  notify_client="$client"
+  lock
+  now="$(date +%s)"
+
+  if ! session_exists "$stash_session"; then
+    notify 'Nothing closed in the last 60 seconds'
+    return 0
+  fi
+
+  while read -r window sequence expires token; do
+    if [[ ! "$sequence" =~ ^[0-9]+$ || ! "$expires" =~ ^[0-9]+$ || -z "$token" ]]; then
+      continue
+    fi
+    if [[ "$expires" -le "$now" ]]; then
+      expired_windows+=("$window")
+    elif [[ "$sequence" -gt "$selected_sequence" ]]; then
+      selected_window="$window"
+      selected_sequence="$sequence"
+      selected_token="$token"
+    fi
+  done < <("$tmux_bin" list-windows -t "=$stash_session" -F '#{window_id} #{@tmux_undo_close_seq} #{@tmux_undo_close_expires} #{@tmux_undo_close_token}')
+
+  for expired_window in "${expired_windows[@]}"; do
+    if window_exists "$expired_window"; then
+      "$tmux_bin" kill-window -t "$expired_window"
+    fi
+  done
+
+  if [[ -z "$selected_window" ]] || ! window_exists "$selected_window"; then
+    notify 'Nothing closed in the last 60 seconds'
+    return 0
+  fi
+
+  kind="$(window_option "$selected_window" @tmux_undo_close_kind)"
+  source_session="$(window_option "$selected_window" @tmux_undo_close_source_session)"
+  source_group="$(window_option "$selected_window" @tmux_undo_close_source_group)"
+  source_window="$(window_option "$selected_window" @tmux_undo_close_source_window)"
+  source_index="$(window_option "$selected_window" @tmux_undo_close_source_index)"
+  source_name="$(window_option "$selected_window" @tmux_undo_close_source_name)"
+  source_layout="$(window_option "$selected_window" @tmux_undo_close_source_layout)"
+  source_zoomed="$(window_option "$selected_window" @tmux_undo_close_source_zoomed)"
+  source_active_pane="$(window_option "$selected_window" @tmux_undo_close_source_active_pane)"
+
+  target_session="$(resolve_restore_session "$source_group" "$source_session" "$client")" || {
+    notify 'Cannot restore: no destination tmux session exists'
+    return 1
+  }
+
+  if [[ "$kind" == "pane" ]] && window_exists "$source_window"; then
+    parked_pane="$(format_value "$selected_window" '#{pane_id}')"
+    destination_pane="$(format_value "$source_window" '#{pane_id}')"
+    "$tmux_bin" join-pane -d -s "$parked_pane" -t "$destination_pane"
+    "$tmux_bin" select-layout -t "$source_window" "$source_layout" 2>/dev/null || true
+    restored_pane="$parked_pane"
+  else
+    move_window_to_position "$selected_window" "$target_session" "$source_index"
+    if [[ "$kind" == "pane" && -n "$source_name" ]]; then
+      "$tmux_bin" rename-window -t "$selected_window" "$source_name" 2>/dev/null || true
+    fi
+    clear_metadata "$selected_window"
+    if pane_exists "$source_active_pane"; then
+      restored_pane="$source_active_pane"
+    else
+      restored_pane="$(format_value "$selected_window" '#{pane_id}')"
+    fi
+  fi
+
+  focus_restored "$client" "$restored_pane" "$source_zoomed"
+  remaining="$(remaining_count "$now")"
+  unlock
+
+  if [[ "$remaining" == "0" ]]; then
+    notify "Restored $kind — no other unexpired closes remain"
+  elif [[ "$remaining" == "1" ]]; then
+    notify "Restored $kind — 1 more close can be restored"
+  else
+    notify "Restored $kind — $remaining more closes can be restored"
+  fi
+
+  # The scheduled expiry locates entries by token inside the stash, so moving
+  # this item out is sufficient to invalidate only its own timer.
+  : "$selected_token"
+}
+
+expire_token() {
+  local wanted_token="$1"
+  local window token
+
+  lock
+  if ! session_exists "$stash_session"; then
+    return 0
+  fi
+
+  while read -r window token; do
+    if [[ "$token" == "$wanted_token" ]] && window_exists "$window"; then
+      "$tmux_bin" kill-window -t "$window"
+      return 0
+    fi
+  done < <("$tmux_bin" list-windows -t "=$stash_session" -F '#{window_id} #{@tmux_undo_close_token}')
+}
+
+case "${1:-}" in
+  close-pane)
+    [[ $# -ge 2 && $# -le 3 ]] || usage
+    close_target pane "$2" "${3:-}"
+    ;;
+  close-window)
+    [[ $# -ge 2 && $# -le 3 ]] || usage
+    close_target window "$2" "${3:-}"
+    ;;
+  restore)
+    [[ $# -le 2 ]] || usage
+    restore_latest "${2:-}"
+    ;;
+  expire)
+    [[ $# -eq 2 ]] || usage
+    expire_token "$2"
+    ;;
+  *)
+    usage
+    ;;
+esac
