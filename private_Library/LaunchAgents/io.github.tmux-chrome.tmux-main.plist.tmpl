@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.marcodejongh.tmux-main</string>
+  <string>io.github.tmux-chrome.tmux-main</string>
 
   <!-- tmux 3.4+ -D runs the server in the foreground (and disables exit-empty),
        so launchd supervises it directly: no wrapper poll loop, and KeepAlive
@@ -11,7 +11,7 @@
        session is created lazily by bin/tmux-main-attach (new-session -A). -->
   <key>ProgramArguments</key>
   <array>
-    <string>/opt/homebrew/bin/tmux</string>
+    <string>{{ lookPath "tmux" }}</string>
     <string>-D</string>
     <string>-L</string>
     <string>main</string>

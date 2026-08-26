@@ -1,15 +1,16 @@
 {{ if eq .chezmoi.os "darwin" -}}
 #!/bin/bash
 # (Re)load the tmux-main LaunchAgent whenever its plist changes.
-# plist hash: {{ include "private_Library/LaunchAgents/com.marcodejongh.tmux-main.plist.tmpl" | sha256sum }}
+# plist hash: {{ include "private_Library/LaunchAgents/io.github.tmux-chrome.tmux-main.plist.tmpl" | sha256sum }}
 set -u
-PLIST="$HOME/Library/LaunchAgents/com.marcodejongh.tmux-main.plist"
+LABEL="io.github.tmux-chrome.tmux-main"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
-launchctl bootout "$DOMAIN/com.marcodejongh.tmux-main" 2>/dev/null || true
+launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
 sleep 1   # let the old server release the socket before the new one spawns
 if ! launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null; then
     sleep 2
     launchctl bootstrap "$DOMAIN" "$PLIST" || echo "Warning: could not bootstrap tmux-main agent"
 fi
-launchctl enable "$DOMAIN/com.marcodejongh.tmux-main" 2>/dev/null || true
+launchctl enable "$DOMAIN/$LABEL" 2>/dev/null || true
 {{ end -}}

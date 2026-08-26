@@ -25,7 +25,7 @@ dot_config/alacritty/alacritty.toml.tmpl
 dot_config/claude/tmux-hooks.json
 dot_config/tmux/host-colors.conf
 dot_tmux.conf.tmpl
-private_Library/LaunchAgents/com.marcodejongh.tmux-main.plist.tmpl
+private_Library/LaunchAgents/io.github.tmux-chrome.tmux-main.plist.tmpl
 scripts/install
 scripts/sync-tmux-chrome
 scripts/test

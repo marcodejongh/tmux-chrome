@@ -32,7 +32,7 @@ if [[ -n "$attach_target" ]]; then
   session_name="${attach_target#*:}"
 fi
 
-label="${TMUX_MAIN_LAUNCHD_LABEL:-com.marcodejongh.tmux-main}"
+label="${TMUX_MAIN_LAUNCHD_LABEL:-io.github.tmux-chrome.tmux-main}"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 tmux_bin="${TMUX_BIN:-$(command -v tmux)}"
 
