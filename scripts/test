@@ -32,8 +32,9 @@ PY
 done < <(git -C "$repo_root" ls-files 'bin/*' '.chezmoiscripts/*' 'scripts/*')
 
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/tmux-chrome-test.XXXXXX")"
+tmux_socket="$test_root/tmux.sock"
 cleanup() {
-  tmux -L "tmux-chrome-test-$$" kill-server >/dev/null 2>&1 || true
+  tmux -S "$tmux_socket" kill-server >/dev/null 2>&1 || true
   rm -rf -- "$test_root"
 }
 trap cleanup EXIT
@@ -62,7 +63,7 @@ with pathlib.Path(sys.argv[1]).open("rb") as config:
     tomllib.load(config)
 PY
 
-HOME="$test_root/home" tmux -L "tmux-chrome-test-$$" -f "$test_root/tmux.conf" \
+HOME="$test_root/home" tmux -S "$tmux_socket" -f "$test_root/tmux.conf" \
   new-session -d -s tmux-chrome-test
 
 default_managed="$(chezmoi --source "$repo_root" --destination "$test_root/home" \
