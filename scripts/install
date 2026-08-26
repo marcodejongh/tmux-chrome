@@ -89,6 +89,28 @@ repo_root="$(dirname -- "$script_dir")"
 override_data="$(printf '{"tmuxChromeFeatures":{"hostColors":%s,"agentTitles":%s,"macMainService":%s,"githubPrHints":%s,"remoteClipboard":%s}}' \
   "$host_colors" "$agent_titles" "$mac_main_service" "$github_pr_hints" "$remote_clipboard")"
 
+runtime_dir=""
+if [[ "$apply" == true ]]; then
+  if [[ "$destination" == "$HOME" ]]; then
+    state_base="${XDG_STATE_HOME:-$HOME/.local/state}"
+    cache_base="${XDG_CACHE_HOME:-$HOME/.cache}"
+  else
+    state_base="$destination/.local/state"
+    cache_base="$destination/.cache"
+  fi
+  state_file="$state_base/tmux-chrome/chezmoi.boltdb"
+  cache_dir="$cache_base/tmux-chrome/chezmoi"
+  mkdir -p "$(dirname -- "$state_file")" "$cache_dir"
+else
+  runtime_dir="$(mktemp -d "${TMPDIR:-/tmp}/tmux-chrome-preview.XXXXXX")"
+  state_file="$runtime_dir/chezmoi.boltdb"
+  cache_dir="$runtime_dir/cache"
+  cleanup() {
+    rm -rf -- "$runtime_dir"
+  }
+  trap cleanup EXIT
+fi
+
 printf '%s\n' 'tmux-chrome feature selection:'
 printf '  host-colors:      %s\n' "$host_colors"
 printf '  agent-titles:     %s\n' "$agent_titles"
@@ -98,8 +120,12 @@ printf '  remote-clipboard: %s\n' "$remote_clipboard"
 printf '\nDestination: %s\n\n' "$destination"
 
 chezmoi_args=(
+  --config /dev/null
+  --config-format toml
   --source "$repo_root"
   --destination "$destination"
+  --cache "$cache_dir"
+  --persistent-state "$state_file"
   --override-data "$override_data"
 )
 
@@ -108,4 +134,4 @@ if [[ "$apply" == true ]]; then
 fi
 
 printf '%s\n' 'Preview only. Re-run with --apply to install.'
-exec chezmoi "${chezmoi_args[@]}" diff
+chezmoi "${chezmoi_args[@]}" diff
