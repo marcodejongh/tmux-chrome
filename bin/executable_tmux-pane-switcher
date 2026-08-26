@@ -76,12 +76,16 @@ if [[ -z "$client" ]]; then
   client="$("$tmux_bin" display-message -p '#{client_name}' 2>/dev/null || true)"
 fi
 
-if ! command -v fzf >/dev/null 2>&1; then
+display_notice() {
   if [[ -n "$client" ]]; then
-    "$tmux_bin" display-message -c "$client" 'fzf not found; install it with your system package manager' 2>/dev/null || true
+    "$tmux_bin" display-message -c "$client" "$1" 2>/dev/null || true
   else
-    "$tmux_bin" display-message 'fzf not found; install it with your system package manager'
+    "$tmux_bin" display-message "$1" 2>/dev/null || true
   fi
+}
+
+if ! command -v fzf >/dev/null 2>&1; then
+  display_notice 'fzf not found; install it with your system package manager'
   exit 1
 fi
 
@@ -98,6 +102,15 @@ else
 fi
 
 "$tmux_bin" list-panes -aF '#{session_name}	#{window_index}	#{pane_index}	#{window_bell_flag}	#{window_activity_flag}	#{window_name}	#{pane_current_command}	#{pane_current_path}	#{@agent_title}	#{pane_title}	#{pane_id}	#{@pane_switcher_last_used}' >"$panes_file"
+
+if [[ "$agents_only" == "1" ]] && ! awk -F '\t' '
+  $9 ~ /[^[:space:]]/ { found = 1; exit }
+  END { exit found ? 0 : 1 }
+' "$panes_file"; then
+  display_notice 'No agent panes found'
+  exit 0
+fi
+
 # Branch/PR columns are decorative: never let a slow or wedged cache read stop
 # the menu from opening. Give it a hard deadline and fall back to bare paths.
 read_cache_with_deadline() {
@@ -320,11 +333,7 @@ case "$fzf_status" in
   0) ;;
   1 | 130) exit 0 ;;
   *)
-    if [[ -n "$client" ]]; then
-      "$tmux_bin" display-message -c "$client" "Pane switcher failed (fzf exit $fzf_status)" 2>/dev/null || true
-    else
-      "$tmux_bin" display-message "Pane switcher failed (fzf exit $fzf_status)" 2>/dev/null || true
-    fi
+    display_notice "Pane switcher failed (fzf exit $fzf_status)"
     exit 1
     ;;
 esac
