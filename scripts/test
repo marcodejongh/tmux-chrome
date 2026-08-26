@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(dirname -- "$script_dir")"
+
+for dependency in chezmoi git python3 tmux zsh; do
+  command -v "$dependency" >/dev/null 2>&1 || {
+    printf 'Required test dependency not found: %s\n' "$dependency" >&2
+    exit 1
+  }
+done
+
+while IFS= read -r file; do
+  [[ -f "$repo_root/$file" ]] || continue
+  first_line="$(sed -n '1p' "$repo_root/$file")"
+  case "$first_line" in
+    '#!/usr/bin/env bash'|'#!/bin/bash') bash -n "$repo_root/$file" ;;
+    '#!/usr/bin/env zsh') zsh -n "$repo_root/$file" ;;
+    '#!/bin/sh') sh -n "$repo_root/$file" ;;
+    '#!/usr/bin/env python3')
+      python3 - "$repo_root/$file" <<'PY'
+import ast
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+ast.parse(path.read_text(), filename=str(path))
+PY
+      ;;
+  esac
+done < <(git -C "$repo_root" ls-files 'bin/*' '.chezmoiscripts/*' 'scripts/*')
+
+test_root="$(mktemp -d "${TMPDIR:-/tmp}/tmux-chrome-test.XXXXXX")"
+cleanup() {
+  tmux -L "tmux-chrome-test-$$" kill-server >/dev/null 2>&1 || true
+  rm -rf -- "$test_root"
+}
+trap cleanup EXIT
+mkdir -p "$test_root/home"
+
+default_data='{"tmuxChromeFeatures":{"hostColors":false,"agentTitles":false,"macMainService":false,"githubPrHints":false,"remoteClipboard":false}}'
+all_data='{"tmuxChromeFeatures":{"hostColors":true,"agentTitles":true,"macMainService":true,"githubPrHints":true,"remoteClipboard":true}}'
+
+render() {
+  local data="$1"
+  local target="$2"
+  local output="$3"
+  chezmoi --source "$repo_root" --destination "$test_root/home" \
+    --override-data "$data" cat "$test_root/home/$target" >"$output"
+}
+
+render "$default_data" '.tmux.conf' "$test_root/tmux.conf"
+render "$default_data" '.config/alacritty/alacritty.toml' "$test_root/alacritty.toml"
+
+python3 - "$test_root/alacritty.toml" <<'PY'
+import pathlib
+import sys
+import tomllib
+
+with pathlib.Path(sys.argv[1]).open("rb") as config:
+    tomllib.load(config)
+PY
+
+HOME="$test_root/home" tmux -L "tmux-chrome-test-$$" -f "$test_root/tmux.conf" \
+  new-session -d -s tmux-chrome-test
+
+default_managed="$(chezmoi --source "$repo_root" --destination "$test_root/home" \
+  --override-data "$default_data" managed)"
+all_managed="$(chezmoi --source "$repo_root" --destination "$test_root/home" \
+  --override-data "$all_data" managed)"
+
+grep -q '^\.tmux\.conf$' <<<"$default_managed"
+if grep -q 'bin/claude-tmux-title' <<<"$default_managed"; then
+  printf '%s\n' 'agent integration unexpectedly enabled by default' >&2
+  exit 1
+fi
+grep -q 'bin/claude-tmux-title' <<<"$all_managed"
+grep -q 'bin/tmux-host-color' <<<"$all_managed"
+
+host_name="$(hostname -s 2>/dev/null || hostname)"
+printf 'default colour235 colour250\n' >"$test_root/base-colors.conf"
+printf '%s colour23 colour252\n' "$host_name" >"$test_root/local-colors.conf"
+host_style="$(TMUX_HOST_COLORS="$test_root/base-colors.conf" \
+  TMUX_HOST_COLORS_LOCAL="$test_root/local-colors.conf" \
+  bash "$repo_root/bin/executable_tmux-host-color")"
+[[ "$host_style" == 'bg=colour23,fg=colour252' ]]
+
+printf '%s\n' 'tmux-chrome generated package tests passed'

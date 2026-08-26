@@ -1,3 +1,10 @@
+{{- $mirror := hasKey . "tmuxChromeMirror" -}}
+{{- $remoteClipboard := true -}}
+{{- $hostColors := true -}}
+{{- if $mirror -}}
+{{-   $remoteClipboard = .tmuxChromeFeatures.remoteClipboard -}}
+{{-   $hostColors = .tmuxChromeFeatures.hostColors -}}
+{{- end -}}
 # VibeTunnel tmux configuration
 set -g mouse on
 set -g history-limit 50000
@@ -8,7 +15,7 @@ set -ga terminal-overrides ",xterm-256color:Tc"
 # without accepting arbitrary OSC 52 sequences from applications in panes.
 # `external` is also tmux's default, so this only documents the intent.
 set -s set-clipboard external
-{{ if ne .chezmoi.os "darwin" -}}
+{{ if and (ne .chezmoi.os "darwin") $remoteClipboard -}}
 # Advertise the clipboard capability, which neither terminal publishes in its
 # terminfo, so tmux will emit OSC 52 for its own copies. macOS is excluded: it
 # has a native pbcopy, and routing copies through OSC 52 there makes Alacritty
@@ -165,8 +172,12 @@ bind M set -g mouse off \; display 'Mouse: OFF'
 ###########################################################################
 # Colours (Solarized dark)
 
-# default statusbar colors - per-host mapping in ~/.config/tmux/host-colors.conf
+# default statusbar colors - optional per-host mapping
+{{ if $hostColors -}}
 run-shell "tmux set-option -g status-style \"$(~/bin/tmux-host-color)\""
+{{ else -}}
+set-option -g status-style "bg=colour235,fg=colour250"
+{{ end }}
 
 # window background styles - will be overridden by tmux-peacock-sync when in git repos
 set-option -g window-style bg=default

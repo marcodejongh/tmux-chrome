@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: ./scripts/install [options]
+
+Preview is the default. Nothing is applied unless --apply is present.
+
+Options:
+  --apply                 Apply after showing chezmoi's interactive prompts
+  --enable FEATURE       Enable one optional feature (repeatable)
+  --all-features         Enable every optional feature
+  --destination PATH     Alternate home/destination directory (for testing)
+  -h, --help             Show this help
+
+Features:
+  host-colors, agent-titles, mac-main-service, github-pr-hints,
+  remote-clipboard
+EOF
+}
+
+apply=false
+destination="${HOME}"
+host_colors=false
+agent_titles=false
+mac_main_service=false
+github_pr_hints=false
+remote_clipboard=false
+
+enable_feature() {
+  case "$1" in
+    host-colors) host_colors=true ;;
+    agent-titles) agent_titles=true ;;
+    mac-main-service) mac_main_service=true ;;
+    github-pr-hints) github_pr_hints=true ;;
+    remote-clipboard) remote_clipboard=true ;;
+    *)
+      printf 'Unknown feature: %s\n\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --apply)
+      apply=true
+      shift
+      ;;
+    --enable)
+      [[ $# -ge 2 ]] || { printf '%s\n' '--enable requires a feature' >&2; exit 2; }
+      enable_feature "$2"
+      shift 2
+      ;;
+    --all-features)
+      host_colors=true
+      agent_titles=true
+      mac_main_service=true
+      github_pr_hints=true
+      remote_clipboard=true
+      shift
+      ;;
+    --destination)
+      [[ $# -ge 2 ]] || { printf '%s\n' '--destination requires a path' >&2; exit 2; }
+      destination="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'Unknown option: %s\n\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+command -v chezmoi >/dev/null 2>&1 || {
+  printf '%s\n' 'chezmoi is required: https://www.chezmoi.io/install/' >&2
+  exit 1
+}
+
+script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(dirname -- "$script_dir")"
+override_data="$(printf '{"tmuxChromeFeatures":{"hostColors":%s,"agentTitles":%s,"macMainService":%s,"githubPrHints":%s,"remoteClipboard":%s}}' \
+  "$host_colors" "$agent_titles" "$mac_main_service" "$github_pr_hints" "$remote_clipboard")"
+
+printf '%s\n' 'tmux-chrome feature selection:'
+printf '  host-colors:      %s\n' "$host_colors"
+printf '  agent-titles:     %s\n' "$agent_titles"
+printf '  mac-main-service: %s\n' "$mac_main_service"
+printf '  github-pr-hints:  %s\n' "$github_pr_hints"
+printf '  remote-clipboard: %s\n' "$remote_clipboard"
+printf '\nDestination: %s\n\n' "$destination"
+
+chezmoi_args=(
+  --source "$repo_root"
+  --destination "$destination"
+  --override-data "$override_data"
+)
+
+if [[ "$apply" == true ]]; then
+  exec chezmoi "${chezmoi_args[@]}" apply --interactive
+fi
+
+printf '%s\n' 'Preview only. Re-run with --apply to install.'
+exec chezmoi "${chezmoi_args[@]}" diff

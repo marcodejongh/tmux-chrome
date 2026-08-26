@@ -1,0 +1,40 @@
+{{- /* Tmux plugins refresh weekly when this repository is applied. */ -}}
+[".tmux/plugins/tpm"]
+    type = "git-repo"
+    url = "https://github.com/tmux-plugins/tpm.git"
+    refreshPeriod = "168h"
+
+[".tmux/plugins/tmux-sensible"]
+    type = "git-repo"
+    url = "https://github.com/tmux-plugins/tmux-sensible.git"
+    refreshPeriod = "168h"
+
+[".tmux/plugins/tmux-yank"]
+    type = "git-repo"
+    url = "https://github.com/tmux-plugins/tmux-yank.git"
+    refreshPeriod = "168h"
+
+[".tmux/plugins/tmux-fzf"]
+    type = "git-repo"
+    url = "https://github.com/sainnhe/tmux-fzf.git"
+    refreshPeriod = "168h"
+
+[".tmux/plugins/tmux-copycat"]
+    type = "git-repo"
+    url = "https://github.com/tmux-plugins/tmux-copycat.git"
+    refreshPeriod = "168h"
+
+[".tmux/plugins/tmux-resurrect"]
+    type = "git-repo"
+    url = "https://github.com/tmux-plugins/tmux-resurrect.git"
+    refreshPeriod = "168h"
+
+[".tmux/plugins/tmux-continuum"]
+    type = "git-repo"
+    url = "https://github.com/tmux-plugins/tmux-continuum.git"
+    refreshPeriod = "168h"
+
+[".tmux/plugins/tmux-peacock"]
+    type = "git-repo"
+    url = "https://github.com/marcodejongh/tmux-peacock.git"
+    refreshPeriod = "168h"

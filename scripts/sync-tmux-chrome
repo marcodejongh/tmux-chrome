@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/sync-tmux-chrome [--output PATH] [--push REMOTE]
+
+Build a sanitized git-filter-repo mirror from the current clean dotfiles main
+branch. --output keeps the generated repository at PATH. --push updates the
+public generated branch fast-forward-only, then merges it into public main.
+EOF
+}
+
+output=""
+push_remote=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --output)
+      [[ $# -ge 2 ]] || { printf '%s\n' '--output requires a path' >&2; exit 2; }
+      output="$2"
+      shift 2
+      ;;
+    --push)
+      [[ $# -ge 2 ]] || { printf '%s\n' '--push requires a Git remote URL' >&2; exit 2; }
+      push_remote="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'Unknown option: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ -z "$output" && -z "$push_remote" ]]; then
+  usage >&2
+  exit 2
+fi
+
+for dependency in git git-filter-repo gitleaks; do
+  command -v "$dependency" >/dev/null 2>&1 || {
+    printf 'Required command not found: %s\n' "$dependency" >&2
+    exit 1
+  }
+done
+
+source_root="$(git rev-parse --show-toplevel)"
+source_branch="$(git -C "$source_root" branch --show-current)"
+source_sha="$(git -C "$source_root" rev-parse HEAD)"
+[[ "$source_branch" == main ]] || {
+  printf 'Run from dotfiles main, not %s\n' "$source_branch" >&2
+  exit 1
+}
+[[ -z "$(git -C "$source_root" status --porcelain)" ]] || {
+  printf '%s\n' 'The dotfiles source must be clean before filtering.' >&2
+  exit 1
+}
+
+filter_paths="$source_root/scripts/tmux-chrome-filter-paths"
+replacements="$source_root/scripts/tmux-chrome-replacements.txt"
+[[ -f "$filter_paths" && -f "$replacements" && -f "$source_root/.mailmap" ]] || {
+  printf '%s\n' 'Run this command from the private dotfiles source repository.' >&2
+  exit 1
+}
+
+temporary=false
+if [[ -z "$output" ]]; then
+  output="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tmux-chrome-sync.XXXXXX")"
+  rmdir "$output"
+  temporary=true
+else
+  [[ ! -e "$output" ]] || {
+    printf 'Output path already exists: %s\n' "$output" >&2
+    exit 1
+  }
+fi
+
+cleanup() {
+  if [[ "$temporary" == true && -d "$output" ]]; then
+    rm -rf -- "$output"
+  fi
+}
+trap cleanup EXIT
+
+git clone --no-local --single-branch --branch main "$source_root" "$output"
+
+filter_args=()
+while IFS= read -r path; do
+  [[ -n "$path" && "${path:0:1}" != '#' ]] || continue
+  filter_args+=(--path "$path")
+done <"$filter_paths"
+
+(
+  cd "$output"
+  git filter-repo --force \
+    --mailmap "$source_root/.mailmap" \
+    --replace-text "$replacements" \
+    "${filter_args[@]}" \
+    --path-rename 'tmux_chrome_mirror/:'
+  git branch -m generated
+)
+
+git -C "$output" fsck --strict
+
+actual_paths="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tmux-chrome-paths.XXXXXX")"
+sort "$output/.tmux-chrome-generated-paths" >"$actual_paths.expected"
+git -C "$output" ls-files | sort >"$actual_paths"
+if ! diff -u "$actual_paths.expected" "$actual_paths"; then
+  printf '%s\n' 'Filtered path set does not match .tmux-chrome-generated-paths.' >&2
+  exit 1
+fi
+rm -f -- "$actual_paths" "$actual_paths.expected"
+
+unexpected_identities="$(git -C "$output" log --format='%ae%n%ce' | sort -u | \
+  grep -v '^1107647+marcodejongh@users\.noreply\.github\.com$' || true)"
+[[ -z "$unexpected_identities" ]] || {
+  printf 'Unexpected public commit identities:\n%s\n' "$unexpected_identities" >&2
+  exit 1
+}
+
+while IFS= read -r expression; do
+  [[ "$expression" == literal:*'==>'* ]] || continue
+  sensitive="${expression#literal:}"
+  sensitive="${sensitive%%==>*}"
+  while IFS= read -r commit; do
+    if git -C "$output" grep -I -q -F "$sensitive" "$commit" --; then
+      printf 'Private value survived filtering in commit %s\n' "$commit" >&2
+      exit 1
+    fi
+  done < <(git -C "$output" rev-list --all)
+done <"$replacements"
+
+gitleaks git "$output" --no-banner --redact
+"$output/scripts/test"
+
+if [[ -z "$push_remote" ]]; then
+  printf 'Generated tmux-chrome at %s\n' "$output"
+  exit 0
+fi
+
+git -C "$output" remote add public "$push_remote"
+git -C "$output" fetch public \
+  '+refs/heads/generated:refs/remotes/public/generated' \
+  '+refs/heads/main:refs/remotes/public/main'
+
+git -C "$output" show-ref --verify --quiet refs/remotes/public/generated || {
+  printf '%s\n' 'Public generated branch is missing; bootstrap the repository first.' >&2
+  exit 1
+}
+git -C "$output" show-ref --verify --quiet refs/remotes/public/main || {
+  printf '%s\n' 'Public main branch is missing; bootstrap the repository first.' >&2
+  exit 1
+}
+
+if ! git -C "$output" merge-base --is-ancestor public/generated generated; then
+  printf '%s\n' 'Filtered history diverged from public generated; refusing to rewrite it.' >&2
+  exit 1
+fi
+
+if [[ "$(git -C "$output" rev-parse public/generated)" != "$(git -C "$output" rev-parse generated)" ]]; then
+  git -C "$output" push public generated:generated
+fi
+
+validate_public_delta() {
+  local generated_ref="$1"
+  local main_ref="$2"
+  local path
+  while IFS= read -r path; do
+    case "$path" in
+      README.md|CONTRIBUTING.md|LICENSE|docs/*|.github/*) ;;
+      *)
+        printf 'Non-public-owned path differs on main: %s\n' "$path" >&2
+        return 1
+        ;;
+    esac
+  done < <(git -C "$output" diff --name-only "$generated_ref" "$main_ref")
+}
+
+for attempt in 1 2 3; do
+  git -C "$output" fetch public '+refs/heads/main:refs/remotes/public/main'
+  if git -C "$output" merge-base --is-ancestor generated public/main; then
+    validate_public_delta generated public/main
+    printf '%s\n' 'Public main already contains the generated tip.'
+    exit 0
+  fi
+
+  git -C "$output" switch --force-create sync-main public/main
+  git -C "$output" -c user.name='tmux-chrome sync' \
+    -c user.email='1107647+marcodejongh@users.noreply.github.com' \
+    merge --no-ff generated -m "Sync generated config from dotfiles ${source_sha:0:12}"
+  validate_public_delta generated sync-main
+  if git -C "$output" push public sync-main:main; then
+    printf '%s\n' 'tmux-chrome synchronization complete.'
+    exit 0
+  fi
+  printf 'Public main moved during sync; retrying (%s/3).\n' "$attempt" >&2
+done
+
+printf '%s\n' 'Could not update public main after three safe retries.' >&2
+exit 1

@@ -1,0 +1,29 @@
+# One private-source path per line. The packaging directory is flattened to
+# the public repository root by scripts/sync-tmux-chrome.
+.chezmoidata/tmux-keys.yaml
+.chezmoiscripts/run_onchange_after_40-tmux-main-agent.sh.tmpl
+.chezmoiscripts/run_onchange_after_41-tmux-plugins.sh.tmpl
+.chezmoiscripts/run_onchange_after_50-claude-tmux-hooks.sh.tmpl
+tmux_chrome_mirror/
+bin/executable_claude-apply-tmux-hooks
+bin/executable_claude-tmux-title
+bin/executable_codex-tmux-title
+bin/executable_gh-pr-open
+bin/executable_pbcopy
+bin/executable_plain-terminal
+bin/executable_rovo-tmux-title
+bin/executable_tmux-command-palette
+bin/executable_tmux-host-color
+bin/executable_tmux-main-attach
+bin/executable_tmux-pane-grouper
+bin/executable_tmux-pane-switcher
+bin/executable_tmux-pane-title
+bin/executable_tmux-pr-cache
+bin/executable_tmux-undo-close
+dot_config/alacritty/alacritty.toml.tmpl
+dot_config/claude/tmux-hooks.json
+dot_config/tmux/host-colors.conf
+dot_tmux.conf.tmpl
+private_Library/LaunchAgents/com.marcodejongh.tmux-main.plist.tmpl
+scripts/sync-tmux-chrome
+scripts/tmux-chrome-filter-paths

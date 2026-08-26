@@ -1,0 +1,37 @@
+# Public repository files are documentation/infrastructure, not home targets.
+README.md
+CONTRIBUTING.md
+LICENSE
+docs/**
+.github/**
+scripts/**
+.tmux-chrome-generated-paths
+
+{{ if not .tmuxChromeFeatures.hostColors }}
+.config/tmux/**
+bin/tmux-host-color
+{{ end }}
+
+{{ if not .tmuxChromeFeatures.agentTitles }}
+.config/claude/tmux-hooks.json
+bin/claude-apply-tmux-hooks
+bin/claude-tmux-title
+bin/codex-tmux-title
+bin/rovo-tmux-title
+.chezmoiscripts/run_onchange_after_50-claude-tmux-hooks.sh
+{{ end }}
+
+{{ if or (ne .chezmoi.os "darwin") (not .tmuxChromeFeatures.macMainService) }}
+Library/LaunchAgents/com.marcodejongh.tmux-main.plist
+bin/tmux-main-attach
+bin/plain-terminal
+.chezmoiscripts/run_onchange_after_40-tmux-main-agent.sh
+{{ end }}
+
+{{ if or (eq .chezmoi.os "darwin") (not .tmuxChromeFeatures.githubPrHints) }}
+bin/gh-pr-open
+{{ end }}
+
+{{ if or (eq .chezmoi.os "darwin") (not .tmuxChromeFeatures.remoteClipboard) }}
+bin/pbcopy
+{{ end }}

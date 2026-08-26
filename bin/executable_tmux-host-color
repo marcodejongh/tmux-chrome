@@ -1,24 +1,35 @@
 #!/usr/bin/env bash
-# Print a tmux style string ("bg=...,fg=...") for the current host,
-# looked up from ~/.config/tmux/host-colors.conf.
+# Print a tmux style string ("bg=...,fg=...") for the current host.
+# Machine-local mappings take precedence over the shareable base file.
 set -euo pipefail
 
-CONFIG="${TMUX_HOST_COLORS:-$HOME/.config/tmux/host-colors.conf}"
+BASE_CONFIG="${TMUX_HOST_COLORS:-$HOME/.config/tmux/host-colors.conf}"
+LOCAL_CONFIG="${TMUX_HOST_COLORS_LOCAL:-$HOME/.config/tmux/host-colors.local.conf}"
 HOST="$(hostname -s 2>/dev/null || hostname)"
 
 lookup() {
-  awk -v key="$1" '
+  local config="$1"
+  local key="$2"
+  awk -v key="$key" '
     /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
     $1 == key { print $2, $3; exit }
-  ' "$CONFIG" 2>/dev/null
+  ' "$config" 2>/dev/null
 }
 
 bg=""; fg=""
-if [[ -r "$CONFIG" ]]; then
-  read -r bg fg <<< "$(lookup "$HOST")"
-  if [[ -z "${bg:-}" ]]; then
-    read -r bg fg <<< "$(lookup default)"
+for config in "$LOCAL_CONFIG" "$BASE_CONFIG"; do
+  if [[ -r "$config" ]]; then
+    read -r bg fg <<< "$(lookup "$config" "$HOST")"
+    [[ -n "${bg:-}" ]] && break
   fi
+done
+if [[ -z "${bg:-}" ]]; then
+  for config in "$LOCAL_CONFIG" "$BASE_CONFIG"; do
+    if [[ -r "$config" ]]; then
+      read -r bg fg <<< "$(lookup "$config" default)"
+      [[ -n "${bg:-}" ]] && break
+    fi
+  done
 fi
 : "${bg:=colour235}"
 : "${fg:=colour250}"

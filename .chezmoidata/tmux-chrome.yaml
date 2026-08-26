@@ -1,0 +1,7 @@
+tmuxChromeMirror: true
+tmuxChromeFeatures:
+  hostColors: false
+  agentTitles: false
+  macMainService: false
+  githubPrHints: false
+  remoteClipboard: false
