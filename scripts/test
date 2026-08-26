@@ -40,8 +40,8 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$test_root/home"
 
-default_data='{"tmuxChromeFeatures":{"hostColors":false,"agentTitles":false,"macMainService":false,"githubPrHints":false,"remoteClipboard":false}}'
-all_data='{"tmuxChromeFeatures":{"hostColors":true,"agentTitles":true,"macMainService":true,"githubPrHints":true,"remoteClipboard":true}}'
+default_data='{"tmuxChromeFeatures":{"hostColors":false,"agentTitles":false,"macMainService":false,"githubPrHints":false,"remoteClipboard":false,"gitWorktreeHelpers":false}}'
+all_data='{"tmuxChromeFeatures":{"hostColors":true,"agentTitles":true,"macMainService":true,"githubPrHints":true,"remoteClipboard":true,"gitWorktreeHelpers":true}}'
 
 render() {
   local data="$1"
@@ -200,6 +200,12 @@ if grep -q 'bin/claude-tmux-title' <<<"$default_managed"; then
 fi
 grep -q 'bin/claude-tmux-title' <<<"$all_managed"
 grep -q 'bin/tmux-host-color' <<<"$all_managed"
+if grep -q 'git-worktree-reshape' <<<"$default_managed"; then
+  printf '%s\n' 'Git worktree helpers unexpectedly enabled by default' >&2
+  exit 1
+fi
+grep -q 'bin/git-worktree-reshape' <<<"$all_managed"
+grep -q '^\.zshrc$' <<<"$all_managed"
 
 mkdir -p "$test_root/installer-home"
 printf '\n\n' | \
@@ -210,6 +216,7 @@ printf '\n\n' | \
 grep -q 'Step 1 of 4' "$test_root/installer.out"
 grep -q 'Recommended: install every integration' "$test_root/installer.out"
 grep -q 'github-pr-hints:  true' "$test_root/installer.out"
+grep -q 'git-worktrees:    true' "$test_root/installer.out"
 grep -q 'Automated test mode validated the rendered target list' "$test_root/installer.out"
 [[ ! -e "$test_root/installer-home/.tmux.conf" ]]
 
@@ -220,5 +227,7 @@ host_style="$(TMUX_HOST_COLORS="$test_root/base-colors.conf" \
   TMUX_HOST_COLORS_LOCAL="$test_root/local-colors.conf" \
   bash "$repo_root/bin/executable_tmux-host-color")"
 [[ "$host_style" == 'bg=colour23,fg=colour252' ]]
+
+"$repo_root/scripts/test-git-worktrees"
 
 printf '%s\n' 'tmux-chrome generated package tests passed'

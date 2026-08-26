@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+begin_marker='# >>> tmux-chrome git worktree helpers >>>'
+end_marker='# <<< tmux-chrome git worktree helpers <<<'
+temporary="$(mktemp "${TMPDIR:-/tmp}/tmux-chrome-zshrc.XXXXXX")"
+trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
+
+cat >"$temporary"
+if grep -Fqx "$begin_marker" "$temporary"; then
+  cat "$temporary"
+  exit 0
+fi
+
+cat "$temporary"
+if [ -s "$temporary" ] && [ -n "$(tail -c 1 "$temporary")" ]; then
+  printf '\n'
+fi
+[ ! -s "$temporary" ] || printf '\n'
+printf '%s\n' \
+  "$begin_marker" \
+  'if [ -r "$HOME/.config/zsh/git-worktrees.zsh" ]; then' \
+  '  source "$HOME/.config/zsh/git-worktrees.zsh"' \
+  'fi' \
+  "$end_marker"

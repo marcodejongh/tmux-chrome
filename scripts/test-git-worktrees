@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(dirname -- "$script_dir")"
+config_root="$repo_root"
+if [[ ! -f "$config_root/dot_config/zsh/git-worktrees.zsh" ]]; then
+  # In the private source, generated-package-only tests live one directory
+  # below the shared configuration they exercise.
+  config_root="$(dirname -- "$repo_root")"
+fi
+helper="$config_root/dot_config/zsh/git-worktrees.zsh"
+reshaper="$config_root/bin/executable_git-worktree-reshape"
+modifier="$repo_root/modify_dot_zshrc"
+
+for dependency in git zsh; do
+  command -v "$dependency" >/dev/null 2>&1 || {
+    printf 'Required worktree-helper test dependency not found: %s\n' "$dependency" >&2
+    exit 1
+  }
+done
+
+test_root="$(mktemp -d "${TMPDIR:-/tmp}/tmux-chrome-worktrees.XXXXXX")"
+cleanup() {
+  rm -rf -- "$test_root"
+}
+trap cleanup EXIT
+
+create_remote() {
+  local fixture="$1"
+  local default_branch="$2"
+
+  git init --bare "$fixture/upstream.git" >/dev/null
+  git clone "$fixture/upstream.git" "$fixture/seed" >/dev/null 2>&1
+  git -C "$fixture/seed" config user.name 'tmux-chrome test'
+  git -C "$fixture/seed" config user.email 'test@example.com'
+  printf 'base\n' >"$fixture/seed/file"
+  git -C "$fixture/seed" add file
+  git -C "$fixture/seed" commit -m base >/dev/null
+  git -C "$fixture/seed" branch -M "$default_branch"
+  git -C "$fixture/seed" push -u origin "$default_branch" >/dev/null
+  git --git-dir="$fixture/upstream.git" symbolic-ref HEAD "refs/heads/$default_branch"
+  git -C "$fixture/seed" switch -c topic >/dev/null
+  printf 'topic\n' >>"$fixture/seed/file"
+  git -C "$fixture/seed" commit -am topic >/dev/null
+  git -C "$fixture/seed" push -u origin topic >/dev/null
+}
+
+mkdir -p "$test_root/clone"
+create_remote "$test_root/clone" trunk
+HELPER="$helper" zsh -fc '
+  source "$HELPER"
+  cd "$1"
+  gwclone "$2" "project group"
+  [[ "${PWD:t}" == trunk && "${PWD:h:t}" == "project group" ]]
+' _ "$test_root/clone" "$test_root/clone/upstream.git"
+
+clone_group="$test_root/clone/project group"
+[[ -d "$clone_group/.bare" && -d "$clone_group/trunk" ]]
+[[ "$(git -C "$clone_group/trunk" rev-parse --abbrev-ref '@{upstream}')" == origin/trunk ]]
+git --git-dir="$clone_group/.bare" show-ref --verify --quiet refs/remotes/origin/topic
+[[ "$(git --git-dir="$clone_group/.bare" for-each-ref --format='%(refname)' refs/heads | wc -l | tr -d ' ')" == 1 ]]
+
+HELPER="$helper" zsh -fc '
+  source "$HELPER"
+  cd "$1"
+  gwn "agent space"
+  [[ "${PWD:t}" == "agent space" ]]
+  [[ "$(git symbolic-ref --quiet HEAD 2>/dev/null)" == "" ]]
+' _ "$clone_group"
+
+if HELPER="$helper" PATH=/usr/bin:/bin zsh -fc '
+  source "$HELPER"
+  cd "$1"
+  gwnc should-not-exist
+' _ "$clone_group" >/dev/null 2>&1; then
+  printf '%s\n' 'gwnc unexpectedly succeeded without Claude' >&2
+  exit 1
+fi
+[[ ! -e "$clone_group/should-not-exist" ]]
+
+mkdir -p "$test_root/mock-bin"
+printf '%s\n' '#!/bin/sh' 'grep "agent space" | head -n 1' >"$test_root/mock-bin/fzf"
+chmod +x "$test_root/mock-bin/fzf"
+HELPER="$helper" PATH="$test_root/mock-bin:$PATH" zsh -fc '
+  source "$HELPER"
+  cd "$1"
+  gWs
+  [[ "${PWD:t}" == "agent space" ]]
+' _ "$clone_group"
+
+mkdir -p "$test_root/reshape"
+create_remote "$test_root/reshape" main
+git clone "$test_root/reshape/upstream.git" "$test_root/reshape/project" >/dev/null 2>&1
+git -C "$test_root/reshape/project" config user.name 'tmux-chrome test'
+git -C "$test_root/reshape/project" config user.email 'test@example.com'
+git -C "$test_root/reshape/project" worktree add -b feature "$test_root/reshape/feature" main >/dev/null
+printf 'dirty\n' >>"$test_root/reshape/feature/file"
+printf 'cache.tmp\n.agents/\n' >>"$test_root/reshape/project/.git/info/exclude"
+printf 'ignored\n' >"$test_root/reshape/project/cache.tmp"
+git -C "$test_root/reshape/project" worktree add -b nested "$test_root/reshape/project/.agents/nested" main >/dev/null
+printf 'nested dirty\n' >>"$test_root/reshape/project/.agents/nested/file"
+
+(
+  cd "$test_root/reshape/project"
+  bash "$reshaper" >"$test_root/reshape/preview"
+)
+[[ -d "$test_root/reshape/project/.git" && ! -e "$test_root/reshape/project/.bare" ]]
+grep -q 'Dry run only' "$test_root/reshape/preview"
+
+(
+  cd "$test_root/reshape/project"
+  bash "$reshaper" --apply
+)
+[[ -d "$test_root/reshape/project/.bare" && -d "$test_root/reshape/project/main" ]]
+[[ -f "$test_root/reshape/project/main/cache.tmp" ]]
+[[ "$(git -C "$test_root/reshape/project/main" status --porcelain=v1 --untracked-files=all)" == "" ]]
+[[ "$(git -C "$test_root/reshape/project/feature" status --porcelain=v1 --untracked-files=all)" == ' M file' ]]
+[[ "$(git -C "$test_root/reshape/project/feature" rev-parse --path-format=absolute --git-common-dir)" == */project/.bare ]]
+[[ "$(git -C "$test_root/reshape/project/main/.agents/nested" status --porcelain=v1 --untracked-files=all)" == ' M file' ]]
+[[ "$(git -C "$test_root/reshape/project/main/.agents/nested" rev-parse --path-format=absolute --git-common-dir)" == */project/.bare ]]
+
+mkdir -p "$test_root/rollback"
+create_remote "$test_root/rollback" main
+git clone "$test_root/rollback/upstream.git" "$test_root/rollback/project" >/dev/null 2>&1
+git -C "$test_root/rollback/project" config user.name 'tmux-chrome test'
+git -C "$test_root/rollback/project" config user.email 'test@example.com'
+git -C "$test_root/rollback/project" worktree add -b feature "$test_root/rollback/feature" main >/dev/null
+printf 'dirty\n' >>"$test_root/rollback/feature/file"
+
+if (
+  cd "$test_root/rollback/project"
+  GIT_WORKTREE_RESHAPE_TEST_FAIL_AFTER=common-dir bash "$reshaper" --apply
+); then
+  printf '%s\n' 'injected reshape failure unexpectedly succeeded' >&2
+  exit 1
+fi
+[[ -d "$test_root/rollback/project/.git" && ! -e "$test_root/rollback/project/.bare" ]]
+[[ "$(git -C "$test_root/rollback/project" branch --show-current)" == main ]]
+[[ "$(git -C "$test_root/rollback/project" status --porcelain=v1 --untracked-files=all)" == "" ]]
+[[ "$(git -C "$test_root/rollback/feature" status --porcelain=v1 --untracked-files=all)" == ' M file' ]]
+
+printf 'existing\n' | sh "$modifier" >"$test_root/zshrc.once"
+sh "$modifier" <"$test_root/zshrc.once" >"$test_root/zshrc.twice"
+cmp "$test_root/zshrc.once" "$test_root/zshrc.twice"
+[[ "$(grep -c '^# >>> tmux-chrome git worktree helpers >>>$' "$test_root/zshrc.twice")" == 1 ]]
+
+printf '%s\n' 'Git worktree helper tests passed'
