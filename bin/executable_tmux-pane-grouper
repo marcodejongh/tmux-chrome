@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tmux_bin="${TMUX_BIN:-tmux}"
+fzf_bin="${FZF_BIN:-fzf}"
+session_id="${1:-}"
+destination_window="${2:-}"
+destination_pane="${3:-}"
+client="${4:-}"
+tmp_files=()
+
+cleanup() {
+  rm -f "${tmp_files[@]}" 2>/dev/null || true
+}
+
+notify() {
+  local message="$1"
+
+  if [[ -n "$client" ]]; then
+    "$tmux_bin" display-message -c "$client" "$message" 2>/dev/null && return 0
+  fi
+  "$tmux_bin" display-message "$message" 2>/dev/null || true
+}
+
+trap cleanup EXIT
+
+if [[ -z "$session_id" || -z "$destination_window" || -z "$destination_pane" ]]; then
+  notify 'Could not determine the destination tmux window'
+  exit 1
+fi
+
+if ! command -v "$fzf_bin" >/dev/null 2>&1; then
+  notify 'Pane grouping needs fzf (brew install fzf)'
+  exit 1
+fi
+
+actual_session="$("$tmux_bin" display-message -p -t "$destination_pane" '#{session_id}' 2>/dev/null || true)"
+actual_window="$("$tmux_bin" display-message -p -t "$destination_pane" '#{window_id}' 2>/dev/null || true)"
+if [[ "$actual_session" != "$session_id" || "$actual_window" != "$destination_window" ]]; then
+  notify 'The destination window is no longer available'
+  exit 1
+fi
+
+candidates_file="$(mktemp "${TMPDIR:-/tmp}/tmux-pane-grouper.XXXXXX")"
+tmp_files+=("$candidates_file")
+
+pane_format=$'#{pane_id}\034#{window_id}\034#{window_index}\034#{window_name}\034#{pane_index}\034#{pane_title}\034#{pane_current_command}\034#{pane_current_path}'
+if ! "$tmux_bin" list-panes -s -t "$session_id" -F "$pane_format" |
+  awk -F $'\034' -v destination_window="$destination_window" '
+    function clean(value) {
+      gsub(/[[:cntrl:]]/, " ", value)
+      gsub(/^[[:space:]]+/, "", value)
+      gsub(/[[:space:]]+$/, "", value)
+      return value
+    }
+
+    $2 != destination_window {
+      pane_id = clean($1)
+      window_index = clean($3)
+      window_name = clean($4)
+      pane_index = clean($5)
+      pane_title = clean($6)
+      command = clean($7)
+      path = clean($8)
+
+      if (window_name == "") {
+        window_name = "untitled"
+      }
+      if (pane_title == "") {
+        pane_title = command
+      }
+
+      printf "%s\twindow %s — %s  |  pane %s  |  %s  |  %s  |  %s\n", \
+        pane_id, window_index, window_name, pane_index, pane_title, command, path
+    }
+  ' >"$candidates_file"; then
+  notify 'Could not list panes in this tmux session'
+  exit 1
+fi
+
+if [[ ! -s "$candidates_file" ]]; then
+  notify 'No panes are available in other windows'
+  exit 0
+fi
+
+selection=''
+fzf_status=0
+selection="$("$fzf_bin" \
+  --delimiter=$'\t' \
+  --with-nth=2.. \
+  --multi \
+  --layout=reverse \
+  --border=none \
+  --cycle \
+  --info=inline-right \
+  --prompt='group> ' \
+  --pointer='›' \
+  --marker='✓' \
+  --header=$'Tab: select panes  •  Enter: add to current window  •  Esc: cancel' \
+  --header-first \
+  --bind='ctrl-p:up,ctrl-n:down' <"$candidates_file")" || fzf_status=$?
+
+case "$fzf_status" in
+  0) ;;
+  1 | 130) exit 0 ;;
+  *)
+    notify "Pane grouping picker failed (fzf exit $fzf_status)"
+    exit 1
+    ;;
+esac
+
+[[ -z "$selection" ]] && exit 0
+
+joined=0
+failed=0
+while IFS=$'\t' read -r source_pane _label; do
+  [[ -z "$source_pane" ]] && continue
+
+  actual_session="$("$tmux_bin" display-message -p -t "$destination_pane" '#{session_id}' 2>/dev/null || true)"
+  actual_window="$("$tmux_bin" display-message -p -t "$destination_pane" '#{window_id}' 2>/dev/null || true)"
+  if [[ "$actual_session" != "$session_id" || "$actual_window" != "$destination_window" ]]; then
+    notify 'The destination window disappeared before grouping completed'
+    exit 1
+  fi
+
+  source_session="$("$tmux_bin" display-message -p -t "$source_pane" '#{session_id}' 2>/dev/null || true)"
+  source_window="$("$tmux_bin" display-message -p -t "$source_pane" '#{window_id}' 2>/dev/null || true)"
+  if [[ "$source_session" != "$session_id" || -z "$source_window" || "$source_window" == "$destination_window" ]]; then
+    failed=$((failed + 1))
+    continue
+  fi
+
+  if "$tmux_bin" join-pane -d -s "$source_pane" -t "$destination_pane"; then
+    joined=$((joined + 1))
+  else
+    failed=$((failed + 1))
+  fi
+done <<<"$selection"
+
+if [[ "$joined" -eq 0 ]]; then
+  notify 'No panes were grouped; the selection changed while the picker was open'
+elif [[ "$failed" -gt 0 ]]; then
+  notify "Grouped $joined pane(s); $failed could not be moved"
+else
+  notify "Grouped $joined pane(s) into this window"
+fi

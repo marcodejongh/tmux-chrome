@@ -89,9 +89,16 @@ bind -n C-Space run-shell "$HOME/bin/tmux-command-palette run window-next #{clie
 # Session management
 bind S run-shell "$HOME/bin/tmux-command-palette run session-new #{client_name}"
 
-# Compact every pane in the session into tiled windows of at most four panes,
-# or expand the session back to one pane per window.
-bind g run-shell "$HOME/bin/tmux-command-palette run pane-gather-session #{client_name}"
+# Add selected panes from other windows in this session to the current window.
+bind g display-popup -B -E -w 90% -h 90% -T "Group Panes" \
+  "$HOME/bin/tmux-pane-grouper '#{session_id}' '#{window_id}' '#{pane_id}' '#{client_name}'"
+bind -n C-M-g display-popup -B -E -w 90% -h 90% -T "Group Panes" \
+  "$HOME/bin/tmux-pane-grouper '#{session_id}' '#{window_id}' '#{pane_id}' '#{client_name}'"
+
+# Move the current pane into its own window. Prefix+G still expands every pane
+# in the session back to one pane per window.
+bind ! run-shell "$HOME/bin/tmux-command-palette run pane-break #{client_name}"
+bind -n C-M-u run-shell "$HOME/bin/tmux-command-palette run pane-break #{client_name}"
 bind G run-shell "$HOME/bin/tmux-command-palette run pane-ungather-session #{client_name}"
 
 ###########################################################################
