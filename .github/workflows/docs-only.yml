@@ -1,0 +1,42 @@
+name: Documentation-only ownership
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  docs-only:
+    name: docs-only
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out pull request history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Reject changes outside public documentation
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mapfile -d '' changed_paths < <(git diff --name-only -z "$BASE_SHA" "$HEAD_SHA")
+          violations=()
+          for path in "${changed_paths[@]}"; do
+            case "$path" in
+              README.md|CONTRIBUTING.md|docs/*) ;;
+              *) violations+=("$path") ;;
+            esac
+          done
+
+          if (( ${#violations[@]} > 0 )); then
+            echo 'Only README.md, CONTRIBUTING.md, and docs/** are directly editable.' >&2
+            echo 'A maintainer agent will backport generated configuration proposals to chezmoi.' >&2
+            printf '  - %s\n' "${violations[@]}" >&2
+            exit 1
+          fi
+
+          echo 'All changed paths are public-owned documentation.'
