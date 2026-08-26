@@ -1,0 +1,84 @@
+#!/bin/sh
+# Copy stdin from a Linux SSH session to the connected terminal's clipboard.
+
+set -u
+
+max_bytes=524288
+buffer_name=
+temp_file=
+
+cleanup() {
+    if [ -n "$buffer_name" ] && command -v tmux >/dev/null 2>&1; then
+        tmux delete-buffer -b "$buffer_name" >/dev/null 2>&1 || true
+    fi
+    if [ -n "$temp_file" ]; then
+        rm -f -- "$temp_file"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+if [ "$#" -ne 0 ]; then
+    echo "usage: pbcopy < input" >&2
+    exit 2
+fi
+
+umask 077
+temp_file=$(mktemp "${TMPDIR:-/tmp}/pbcopy.XXXXXX") || {
+    echo "pbcopy: could not create temporary file" >&2
+    exit 1
+}
+
+if ! cat >"$temp_file"; then
+    echo "pbcopy: could not read stdin" >&2
+    exit 1
+fi
+
+input_bytes=$(wc -c <"$temp_file" | tr -d '[:space:]')
+if [ "$input_bytes" -gt "$max_bytes" ]; then
+    echo "pbcopy: input exceeds the 512 KiB OSC 52 limit" >&2
+    exit 1
+fi
+
+# tmux does not publish a zero-length buffer with load-buffer -w. Treat an
+# empty input as a successful no-op rather than reporting a copy that failed.
+if [ "$input_bytes" -eq 0 ]; then
+    exit 0
+fi
+
+if [ -n "${TMUX:-}" ]; then
+    if ! command -v tmux >/dev/null 2>&1; then
+        echo "pbcopy: TMUX is set but tmux is not available" >&2
+        exit 1
+    fi
+    if ! tmux list-clients >/dev/null 2>&1; then
+        echo "pbcopy: no tmux client is attached" >&2
+        exit 1
+    fi
+
+    buffer_name="pbcopy-$$"
+    if ! tmux load-buffer -b "$buffer_name" -w "$temp_file"; then
+        echo "pbcopy: tmux clipboard forwarding failed (tmux 3.2+ required)" >&2
+        exit 1
+    fi
+    tmux delete-buffer -b "$buffer_name" >/dev/null 2>&1 || true
+    buffer_name=
+    exit 0
+fi
+
+if [ ! -w /dev/tty ]; then
+    echo "pbcopy: no writable terminal is available" >&2
+    exit 1
+fi
+for dependency in base64 tr; do
+    if ! command -v "$dependency" >/dev/null 2>&1; then
+        echo "pbcopy: required command not found: $dependency" >&2
+        exit 1
+    fi
+done
+
+{
+    printf '\033]52;c;'
+    base64 <"$temp_file" | tr -d '\n'
+    printf '\007'
+} >/dev/tty

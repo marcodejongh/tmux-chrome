@@ -1,3 +1,8 @@
+[terminal]
+# Let remote applications write the local clipboard with OSC 52, but never
+# allow them to read clipboard contents back through the terminal.
+osc52 = "OnlyCopy"
+
 {{ if eq .chezmoi.os "darwin" -}}
 [window]
 option_as_alt = "Both"
