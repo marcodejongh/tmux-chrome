@@ -6,9 +6,18 @@ set -ga terminal-overrides ",xterm-256color:Tc"
 
 # Let tmux publish explicit clipboard writes (for example, `load-buffer -w`)
 # without accepting arbitrary OSC 52 sequences from applications in panes.
+# `external` is also tmux's default, so this only documents the intent.
 set -s set-clipboard external
+{{ if ne .chezmoi.os "darwin" -}}
+# Advertise the clipboard capability, which neither terminal publishes in its
+# terminfo, so tmux will emit OSC 52 for its own copies. macOS is excluded: it
+# has a native pbcopy, and routing copies through OSC 52 there makes Alacritty
+# report "Unable to store text in clipboard" whenever NSPasteboard rejects a
+# racing write. Trade-off on macOS: copy-mode Enter fills only the tmux buffer,
+# so use y (tmux-yank, which pipes to pbcopy) to reach the system clipboard.
 set -s terminal-features[90] "alacritty*:clipboard"
 set -s terminal-features[91] "xterm*:clipboard"
+{{ end -}}
 
 # Ring the bell if any background window rang a bell
 set -g bell-action any
