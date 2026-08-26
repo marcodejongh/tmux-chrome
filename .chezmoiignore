@@ -35,3 +35,9 @@ bin/gh-pr-open
 {{ if or (eq .chezmoi.os "darwin") (not .tmuxChromeFeatures.remoteClipboard) }}
 bin/pbcopy
 {{ end }}
+
+{{ if not .tmuxChromeFeatures.gitWorktreeHelpers }}
+.config/zsh/git-worktrees.zsh
+bin/git-worktree-reshape
+.zshrc
+{{ end }}

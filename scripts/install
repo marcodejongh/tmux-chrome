@@ -373,6 +373,7 @@ agent_titles=false
 mac_main_service=false
 github_pr_hints=false
 remote_clipboard=false
+git_worktree_helpers=false
 
 heading 2 'Choose integrations'
 printf '%s\n' 'Recommended: install every integration available on this operating system. Each is portable or safely ignored when its companion tool is absent.'
@@ -380,6 +381,8 @@ printf '\n%sHost colors%s\n' "$bold" "$reset"
 printf '%s\n' '  Gives each host a distinct status-bar color. The public default is neutral; your local hostname-to-color file stays on your machine.'
 printf '\n%sAgent pane titles%s\n' "$bold" "$reset"
 printf '%s\n' '  Adds Claude Code, Codex, and Rovo pane titles and attention states. jq merges Claude hooks without replacing unrelated settings.'
+printf '\n%sGit worktree helpers%s\n' "$bold" "$reset"
+printf '%s\n' '  Adds zsh commands for grouped .bare clones, fuzzy worktree switching, fresh agent worktrees, and opt-in conversion of existing clones.'
 if [[ "$platform" == darwin ]]; then
   printf '\n%smacOS main service%s\n' "$bold" "$reset"
   printf '%s\n' '  Makes launchd own the long-lived tmux server instead of Alacritty. This avoids the annoying macOS “Terminal is trying to access …” privacy prompts that can occur when tmux is launched as part of Alacritty.'
@@ -394,6 +397,7 @@ fi
 if ask_yes_no 'Enable the recommended set above?' yes; then
   host_colors=true
   agent_titles=true
+  git_worktree_helpers=true
   if [[ "$platform" == darwin ]]; then
     mac_main_service=true
   else
@@ -404,6 +408,7 @@ else
   printf '\nChoose individual integrations (the safe custom default is no):\n'
   ask_yes_no 'Enable host colors?' no && host_colors=true || true
   ask_yes_no 'Enable agent pane titles?' no && agent_titles=true || true
+  ask_yes_no 'Enable Git worktree helpers for zsh?' no && git_worktree_helpers=true || true
   if [[ "$platform" == darwin ]]; then
     ask_yes_no 'Enable the macOS main service?' no && mac_main_service=true || true
   else
@@ -415,6 +420,7 @@ fi
 optional_missing=()
 [[ "$agent_titles" == false ]] || command -v jq >/dev/null 2>&1 || optional_missing+=(jq)
 [[ "$github_pr_hints" == false ]] || command -v gh >/dev/null 2>&1 || optional_missing+=(gh)
+[[ "$git_worktree_helpers" == false ]] || command -v zsh >/dev/null 2>&1 || optional_missing+=(zsh)
 if (( ${#optional_missing[@]} )) && [[ "$test_mode" != 1 ]]; then
   printf '\nSelected integrations also need: %s\n' "${optional_missing[*]}"
   if ! ask_yes_no 'Install these integration tools now?' yes; then
@@ -429,6 +435,7 @@ if (( ${#optional_missing[@]} )) && [[ "$test_mode" != 1 ]]; then
   fi
   [[ "$agent_titles" == false ]] || command -v jq >/dev/null 2>&1 || die 'jq is still unavailable.'
   [[ "$github_pr_hints" == false ]] || command -v gh >/dev/null 2>&1 || die 'GitHub CLI is still unavailable.'
+  [[ "$git_worktree_helpers" == false ]] || command -v zsh >/dev/null 2>&1 || die 'zsh is still unavailable.'
 fi
 
 if [[ "$github_pr_hints" == true && "$test_mode" != 1 ]] && ! gh auth status >/dev/null 2>&1; then
@@ -440,8 +447,8 @@ if [[ "$github_pr_hints" == true && "$test_mode" != 1 ]] && ! gh auth status >/d
   fi
 fi
 
-override_data="$(printf '{"tmuxChromeFeatures":{"hostColors":%s,"agentTitles":%s,"macMainService":%s,"githubPrHints":%s,"remoteClipboard":%s}}' \
-  "$host_colors" "$agent_titles" "$mac_main_service" "$github_pr_hints" "$remote_clipboard")"
+override_data="$(printf '{"tmuxChromeFeatures":{"hostColors":%s,"agentTitles":%s,"macMainService":%s,"githubPrHints":%s,"remoteClipboard":%s,"gitWorktreeHelpers":%s}}' \
+  "$host_colors" "$agent_titles" "$mac_main_service" "$github_pr_hints" "$remote_clipboard" "$git_worktree_helpers")"
 
 runtime_dir="$(mktemp -d "${TMPDIR:-/tmp}/tmux-chrome-preview.XXXXXX")"
 cleanup() {
@@ -467,6 +474,7 @@ printf '  agent-titles:     %s\n' "$agent_titles"
 printf '  mac-main-service: %s\n' "$mac_main_service"
 printf '  github-pr-hints:  %s\n' "$github_pr_hints"
 printf '  remote-clipboard: %s\n' "$remote_clipboard"
+printf '  git-worktrees:    %s\n' "$git_worktree_helpers"
 
 managed_count="$(chezmoi "${preview_args[@]}" managed | wc -l | tr -d ' ')"
 printf '\nchezmoi would manage %s targets. The diff below is a preview only:\n\n' "$managed_count"

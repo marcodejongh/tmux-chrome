@@ -9,6 +9,7 @@ bin/executable_claude-apply-tmux-hooks
 bin/executable_claude-tmux-title
 bin/executable_codex-tmux-title
 bin/executable_gh-pr-open
+bin/executable_git-worktree-reshape
 bin/executable_pbcopy
 bin/executable_plain-terminal
 bin/executable_rovo-tmux-title
@@ -23,6 +24,7 @@ bin/executable_tmux-undo-close
 dot_config/alacritty/alacritty.toml.tmpl
 dot_config/claude/tmux-hooks.json
 dot_config/tmux/host-colors.conf
+dot_config/zsh/git-worktrees.zsh
 dot_tmux.conf.tmpl
 private_Library/LaunchAgents/io.github.tmux-chrome.tmux-main.plist.tmpl
 scripts/sync-tmux-chrome

@@ -1,0 +1,362 @@
+#!/usr/bin/env bash
+# macOS still ships Bash 3.2, where expanding an initialized empty array under
+# `set -u` raises an error. Keep errexit and pipefail while supporting that
+# system shell.
+set -eo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: git-worktree-reshape [--apply]
+
+Preview or convert the current conventional clone into:
+
+  repository/.bare
+  repository/<default-branch>
+  repository/<linked-worktree>
+
+The default is a dry run. --apply performs the displayed moves.
+EOF
+}
+
+apply=false
+case "${1:-}" in
+  "") ;;
+  --apply) apply=true ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+[[ $# -le 1 ]] || { usage >&2; exit 2; }
+
+die() {
+  printf 'git-worktree-reshape: %s\n' "$*" >&2
+  exit 1
+}
+
+absolute_directory() {
+  (CDPATH='' cd -- "$1" && pwd -P)
+}
+
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" ||
+  die 'run from the primary checkout of a conventional clone'
+repo_root="$(absolute_directory "$repo_root")"
+git_dir="$(git -C "$repo_root" rev-parse --path-format=absolute --git-dir)"
+common_dir="$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)"
+
+[[ -d "$repo_root/.git" && "$git_dir" == "$repo_root/.git" && "$common_dir" == "$repo_root/.git" ]] ||
+  die 'run from the primary checkout; grouped clones and linked worktrees are not accepted'
+[[ ! -e "$repo_root/.bare" ]] || die "destination already exists: $repo_root/.bare"
+
+origin_url="$(git -C "$repo_root" remote get-url origin 2>/dev/null)" ||
+  die 'the repository must have an origin remote'
+
+default_ref="$(git -C "$repo_root" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+default_branch="${default_ref#origin/}"
+if [[ -z "$default_branch" || "$default_branch" == "$default_ref" ]]; then
+  default_ref="$(git -C "$repo_root" ls-remote --symref origin HEAD 2>/dev/null |
+    awk '$1 == "ref:" && $3 == "HEAD" { sub(/^refs\/heads\//, "", $2); print $2; exit }')"
+  default_branch="$default_ref"
+fi
+if [[ -z "$default_branch" ]]; then
+  if git -C "$repo_root" show-ref --verify --quiet refs/remotes/origin/main; then
+    default_branch=main
+  elif git -C "$repo_root" show-ref --verify --quiet refs/remotes/origin/master; then
+    default_branch=master
+  else
+    die "couldn't determine origin's default branch"
+  fi
+fi
+
+current_branch="$(git -C "$repo_root" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+[[ "$current_branch" == "$default_branch" ]] ||
+  die "the primary checkout must be on $default_branch (currently ${current_branch:-detached})"
+
+if [[ -n "$(git -C "$repo_root" status --porcelain=v1 --untracked-files=all)" ]]; then
+  die 'the primary checkout must be clean, including untracked files'
+fi
+
+for state_path in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply sequencer; do
+  resolved_state="$(git -C "$repo_root" rev-parse --git-path "$state_path")"
+  [[ ! -e "$resolved_state" ]] || die "finish the in-progress Git operation first: $state_path"
+done
+
+paths=()
+locked=()
+prunable=()
+is_bare=()
+current_path=''
+current_locked=false
+current_prunable=false
+current_bare=false
+
+append_record() {
+  [[ -n "$current_path" ]] || return 0
+  paths+=("$current_path")
+  locked+=("$current_locked")
+  prunable+=("$current_prunable")
+  is_bare+=("$current_bare")
+  current_path=''
+  current_locked=false
+  current_prunable=false
+  current_bare=false
+}
+
+while IFS= read -r line || [[ -n "$line" ]]; do
+  case "$line" in
+    worktree\ *)
+      append_record
+      current_path="${line#worktree }"
+      ;;
+    locked*) current_locked=true ;;
+    prunable*) current_prunable=true ;;
+    bare) current_bare=true ;;
+    "") append_record ;;
+  esac
+done < <(git -C "$repo_root" worktree list --porcelain)
+append_record
+
+primary_index=-1
+for ((index = 0; index < ${#paths[@]}; index++)); do
+  if [[ "${paths[index]}" == "$repo_root" ]]; then
+    primary_index=$index
+    break
+  fi
+done
+[[ $primary_index -ge 0 ]] || die 'the primary checkout is missing from git worktree list'
+
+destinations=()
+intermediate_paths=()
+original_statuses=()
+nested=()
+
+for ((index = 0; index < ${#paths[@]}; index++)); do
+  path="${paths[index]}"
+  [[ $index -ne $primary_index ]] || continue
+
+  [[ "${is_bare[index]}" == false ]] || die "unexpected bare worktree entry: $path"
+  [[ "${locked[index]}" == false ]] || die "unlock the worktree before reshaping: $path"
+  [[ "${prunable[index]}" == false && -d "$path" ]] || die "prune or repair the missing worktree first: $path"
+  git -C "$path" status --porcelain=v1 --untracked-files=all >/dev/null 2>&1 ||
+    die "couldn't read worktree state: $path"
+
+  if git -C "$path" submodule status --recursive 2>/dev/null | grep -q '^[ +U]'; then
+    die "initialized submodules prevent safely moving this worktree: $path"
+  fi
+
+  if [[ "$path" == "$repo_root/"* ]]; then
+    relative_path="${path#"$repo_root/"}"
+    destination="$repo_root/$default_branch/$relative_path"
+    intermediate="$relative_path"
+    nested+=(true)
+  else
+    destination="$repo_root/$(basename -- "$path")"
+    intermediate="$path"
+    nested+=(false)
+  fi
+
+  for other_path in "${paths[@]}"; do
+    [[ "$other_path" == "$path" ]] && continue
+    if [[ "$path" == "$other_path/"* && "$other_path" != "$repo_root" ]]; then
+      die "nested worktrees outside the primary checkout are not supported: $path"
+    fi
+  done
+
+  [[ ! -e "$destination" ]] || die "worktree destination already exists: $destination"
+  for existing_destination in "${destinations[@]}"; do
+    [[ "$existing_destination" != "$destination" ]] || die "multiple worktrees map to: $destination"
+  done
+
+  destinations+=("$destination")
+  intermediate_paths+=("$intermediate")
+  original_statuses+=("$(git -C "$path" status --porcelain=v1 --untracked-files=all)")
+done
+
+primary_destination="$repo_root/$default_branch"
+[[ ! -e "$primary_destination" ]] || die "primary worktree destination already exists: $primary_destination"
+
+printf 'Repository:       %s\n' "$repo_root"
+printf 'Origin:           %s\n' "$origin_url"
+printf 'Default branch:   %s\n' "$default_branch"
+printf 'Common Git dir:   %s -> %s\n' "$repo_root/.git" "$repo_root/.bare"
+printf 'Primary checkout: %s -> %s\n' "$repo_root" "$primary_destination"
+
+destination_index=0
+for ((index = 0; index < ${#paths[@]}; index++)); do
+  [[ $index -ne $primary_index ]] || continue
+  printf 'Linked worktree:  %s -> %s\n' "${paths[index]}" "${destinations[destination_index]}"
+  ((destination_index += 1))
+done
+
+if [[ "$apply" != true ]]; then
+  printf '\nDry run only. Re-run with --apply to perform this conversion.\n'
+  exit 0
+fi
+
+parent_dir="$(dirname -- "$repo_root")"
+repo_name="$(basename -- "$repo_root")"
+temp_main="$(mktemp -d "$parent_dir/.${repo_name}.reshape.XXXXXX")"
+completed=false
+primary_detached=false
+temp_registered=false
+contents_moved=false
+common_moved=false
+main_moved=false
+moved_external_count=0
+moved_external_indexes=()
+moved_names=()
+
+maybe_fail_for_test() {
+  if [[ "${GIT_WORKTREE_RESHAPE_TEST_FAIL_AFTER:-}" == "$1" ]]; then
+    printf 'git-worktree-reshape: injected failure after %s\n' "$1" >&2
+    return 1
+  fi
+}
+
+rollback() {
+  exit_status=$?
+  [[ "$completed" == true ]] && return 0
+
+  set +e
+  printf '\nConversion failed; attempting rollback...\n' >&2
+
+  if [[ "$common_moved" == true ]]; then
+    for ((rollback_index = moved_external_count - 1; rollback_index >= 0; rollback_index--)); do
+      mapping_index="${moved_external_indexes[rollback_index]}"
+      git --git-dir="$repo_root/.bare" worktree move \
+        "${destinations[mapping_index]}" "${intermediate_paths[mapping_index]}" >/dev/null 2>&1
+    done
+
+    if [[ "$main_moved" == true && -d "$primary_destination" ]]; then
+      git --git-dir="$repo_root/.bare" worktree move "$primary_destination" "$temp_main" >/dev/null 2>&1
+      main_moved=false
+    fi
+
+    if [[ "$contents_moved" == true && -d "$temp_main" ]]; then
+      for moved_name in "${moved_names[@]}"; do
+        [[ ! -e "$temp_main/$moved_name" ]] || mv -- "$temp_main/$moved_name" "$repo_root/"
+      done
+      contents_moved=false
+    fi
+
+    if [[ "$temp_registered" == true ]]; then
+      git --git-dir="$repo_root/.bare" worktree remove --force "$temp_main" >/dev/null 2>&1
+      temp_registered=false
+    fi
+
+    git --git-dir="$repo_root/.bare" config core.bare false >/dev/null 2>&1
+    git --git-dir="$repo_root/.bare" symbolic-ref HEAD "refs/heads/$default_branch" >/dev/null 2>&1
+    mv -- "$repo_root/.bare" "$repo_root/.git" >/dev/null 2>&1
+    common_moved=false
+
+    repair_paths=()
+    for ((repair_index = 0; repair_index < ${#paths[@]}; repair_index++)); do
+      [[ $repair_index -ne $primary_index ]] || continue
+      repair_paths+=("${paths[repair_index]}")
+    done
+    if (( ${#repair_paths[@]} )); then
+      git -C "$repo_root" worktree repair "${repair_paths[@]}" >/dev/null 2>&1
+    fi
+  else
+    if [[ "$contents_moved" == true && -d "$temp_main" ]]; then
+      for moved_name in "${moved_names[@]}"; do
+        [[ ! -e "$temp_main/$moved_name" ]] || mv -- "$temp_main/$moved_name" "$repo_root/"
+      done
+      contents_moved=false
+    fi
+    if [[ "$temp_registered" == true ]]; then
+      git -C "$repo_root" worktree remove --force "$temp_main" >/dev/null 2>&1
+      temp_registered=false
+    fi
+    if [[ "$primary_detached" == true ]]; then
+      git -C "$repo_root" switch "$default_branch" >/dev/null 2>&1
+    fi
+  fi
+
+  if [[ -d "$temp_main" ]]; then
+    rmdir "$temp_main" >/dev/null 2>&1 || true
+  fi
+
+  if git -C "$repo_root" status --porcelain=v1 --untracked-files=all >/dev/null 2>&1; then
+    printf 'Rollback restored the original clone layout.\n' >&2
+  else
+    printf 'Rollback needs manual attention. Preserved temporary path: %s\n' "$temp_main" >&2
+  fi
+  exit "$exit_status"
+}
+trap rollback EXIT HUP INT TERM
+
+git -C "$repo_root" switch --detach >/dev/null
+primary_detached=true
+git -C "$repo_root" worktree add --no-checkout "$temp_main" "$default_branch" >/dev/null
+temp_registered=true
+
+while IFS= read -r -d '' entry; do
+  moved_name="$(basename -- "$entry")"
+  mv -- "$entry" "$temp_main/"
+  moved_names+=("$moved_name")
+done < <(find "$repo_root" -mindepth 1 -maxdepth 1 ! -name .git -print0)
+contents_moved=true
+
+git -C "$temp_main" reset --mixed HEAD >/dev/null
+[[ -z "$(git -C "$temp_main" status --porcelain=v1 --untracked-files=all)" ]] ||
+  die 'the primary worktree changed during conversion'
+
+mv -- "$repo_root/.git" "$repo_root/.bare"
+common_moved=true
+git --git-dir="$repo_root/.bare" config core.bare true
+git --git-dir="$repo_root/.bare" symbolic-ref HEAD "refs/heads/$default_branch"
+maybe_fail_for_test common-dir
+
+repair_paths=("$temp_main")
+destination_index=0
+for ((index = 0; index < ${#paths[@]}; index++)); do
+  [[ $index -ne $primary_index ]] || continue
+  if [[ "${nested[destination_index]}" == true ]]; then
+    repair_paths+=("$temp_main/${intermediate_paths[destination_index]}")
+    intermediate_paths[destination_index]="$temp_main/${intermediate_paths[destination_index]}"
+  else
+    repair_paths+=("${paths[index]}")
+  fi
+  ((destination_index += 1))
+done
+git --git-dir="$repo_root/.bare" worktree repair "${repair_paths[@]}" >/dev/null
+
+git --git-dir="$repo_root/.bare" worktree move "$temp_main" "$primary_destination"
+main_moved=true
+maybe_fail_for_test primary-worktree
+
+destination_index=0
+for ((index = 0; index < ${#paths[@]}; index++)); do
+  [[ $index -ne $primary_index ]] || continue
+  if [[ "${nested[destination_index]}" == false ]]; then
+    git --git-dir="$repo_root/.bare" worktree move "${paths[index]}" "${destinations[destination_index]}"
+    intermediate_paths[destination_index]="${paths[index]}"
+    moved_external_indexes+=("$destination_index")
+    ((moved_external_count += 1))
+    maybe_fail_for_test linked-worktree
+  fi
+  ((destination_index += 1))
+done
+
+final_paths=("$primary_destination")
+for destination in "${destinations[@]}"; do
+  final_paths+=("$destination")
+done
+git --git-dir="$repo_root/.bare" worktree repair "${final_paths[@]}" >/dev/null
+
+[[ -z "$(git -C "$primary_destination" status --porcelain=v1 --untracked-files=all)" ]] ||
+  die 'the converted primary worktree is not clean'
+
+destination_index=0
+for destination in "${destinations[@]}"; do
+  converted_status="$(git -C "$destination" status --porcelain=v1 --untracked-files=all)"
+  [[ "$converted_status" == "${original_statuses[destination_index]}" ]] ||
+    die "worktree status changed during conversion: $destination"
+  ((destination_index += 1))
+done
+
+rm -f -- "$repo_root/.bare/index"
+completed=true
+trap - EXIT HUP INT TERM
+printf '\nConverted repository successfully.\n'
+printf 'Bare repository:  %s\n' "$repo_root/.bare"
+printf 'Primary worktree: %s\n' "$primary_destination"

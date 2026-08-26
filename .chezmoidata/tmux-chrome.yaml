@@ -5,3 +5,4 @@ tmuxChromeFeatures:
   macMainService: false
   githubPrHints: false
   remoteClipboard: false
+  gitWorktreeHelpers: false
