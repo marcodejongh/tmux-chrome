@@ -28,13 +28,9 @@ See the complete [shortcut guide](docs/shortcuts.md).
 
 ## UI preview
 
-| Agent pane switcher | Command palette in context |
+| Agent pane switcher | Command palette |
 |---|---|
-| ![Searchable agent pane switcher](docs/images/agent-pane-switcher.jpg) | ![Command palette over a multi-pane tmux workspace](docs/images/command-palette-in-context.jpg) |
-
-| Command palette | Additional command-palette capture |
-|---|---|
-| ![Searchable command palette](docs/images/command-palette.jpg) | ![Additional command-palette capture](docs/images/ui-screenshot-blank.jpg) |
+| ![Searchable agent pane switcher](docs/images/agent-pane-switcher.jpg) | ![Searchable command palette](docs/images/command-palette.jpg) |
 
 ## Safe installation
 
