@@ -1,0 +1,356 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tmux_bin="${TMUX_BIN:-tmux}"
+client="${1:-}"
+
+if [[ -z "$client" ]]; then
+  client="$("$tmux_bin" display-message -p '#{client_name}' 2>/dev/null || true)"
+fi
+
+notify() {
+  if [[ -n "$client" ]]; then
+    "$tmux_bin" display-message -c "$client" "$1" 2>/dev/null && return 0
+  fi
+  "$tmux_bin" display-message "$1" 2>/dev/null || true
+}
+
+client_format() {
+  if [[ -n "$client" ]]; then
+    "$tmux_bin" display-message -p -c "$client" "$1" 2>/dev/null && return 0
+  fi
+  "$tmux_bin" display-message -p "$1" 2>/dev/null
+}
+
+run_for_client() {
+  local command="$1"
+  shift
+
+  if [[ -n "$client" ]]; then
+    "$tmux_bin" "$command" -t "$client" "$@"
+  else
+    "$tmux_bin" "$command" "$@"
+  fi
+}
+
+schedule_shell() {
+  local command=""
+  local argument
+
+  for argument in "$@"; do
+    printf -v command '%s%q ' "$command" "$argument"
+  done
+  "$tmux_bin" run-shell -b -d 0.05 "$command"
+}
+
+clean_label() {
+  local value="$1"
+  value="${value//$'\t'/ }"
+  value="${value//$'\n'/ }"
+  printf '%s' "$value"
+}
+
+emit() {
+  local label="$1"
+  local shortcut="$2"
+  local action="$3"
+
+  if [[ -n "$shortcut" ]]; then
+    printf '%s  ·  %s\t%s\n' "$label" "$shortcut" "$action"
+  else
+    printf '%s\t%s\n' "$label" "$action"
+  fi
+}
+
+if ! command -v fzf >/dev/null 2>&1; then
+  notify 'Command Palette needs fzf (brew install fzf)'
+  exit 1
+fi
+
+pane_id="$(client_format '#{pane_id}')"
+window_id="$(client_format '#{window_id}')"
+window_name="$(client_format '#{window_name}')"
+session_id="$(client_format '#{session_id}')"
+session_name="$(client_format '#{session_name}')"
+pane_path="$(client_format '#{pane_current_path}')"
+last_window_id="$("$tmux_bin" display-message -p -t "$session_id:{end}" '#{window_id}')"
+
+if [[ -z "$pane_id" || -z "$window_id" || -z "$session_id" ]]; then
+  notify 'Command Palette could not determine the active tmux client'
+  exit 1
+fi
+
+build_items() {
+  local id index name active shortcut marker
+
+  emit 'Quick Open: All Panes' '⌘P' 'quick-open-panes'
+  emit 'Quick Open: Agent Panes' '⌘⇧A' 'quick-open-agents'
+
+  emit 'Window: New Window' '⌘T' 'window-new'
+  emit 'Window: Reopen Closed Pane or Window' '⌘⇧T' 'restore-closed'
+  emit 'Window: Close Window (undo for 60 seconds)' '⌘⇧W' 'window-close'
+  emit 'Window: Next Window' '⌃Tab / ⌃PageDown' 'window-next'
+  emit 'Window: Previous Window' '⌃⇧Tab / ⌃PageUp' 'window-previous'
+  emit 'Window: Last Used Window' "⌃\\" 'window-last'
+  emit 'Window: Move Window Left' '⌘⇧[' 'window-move-left'
+  emit 'Window: Move Window Right' '⌘⇧]' 'window-move-right'
+  emit 'Window: Rename Window' '' 'window-rename'
+
+  while IFS=$'\t' read -r id index name active; do
+    name="$(clean_label "$name")"
+    marker=''
+    shortcut=''
+    [[ "$active" == '1' ]] && marker='  (active)'
+    if [[ "$index" =~ ^[1-8]$ && "$id" == "$last_window_id" ]]; then
+      shortcut="⌘$index / ⌘9"
+    elif [[ "$index" =~ ^[1-8]$ ]]; then
+      shortcut="⌘$index"
+    elif [[ "$id" == "$last_window_id" ]]; then
+      shortcut='⌘9'
+    fi
+    emit "Window: Switch to $index — $name$marker" "$shortcut" "switch-window:$id"
+  done < <("$tmux_bin" list-windows -t "$session_id" -F $'#{window_id}\t#{window_index}\t#{window_name}\t#{window_active}')
+
+  emit 'Pane: Split Right' "⌘\\" 'pane-split-right'
+  emit 'Pane: Split Down' '' 'pane-split-down'
+  emit 'Pane: Close Pane (undo for 60 seconds)' '⌘W' 'pane-close'
+  emit 'Pane: Toggle Zoom' 'F11' 'pane-zoom'
+  emit 'Pane: Focus Left' '⌘⌥←' 'pane-focus-left'
+  emit 'Pane: Focus Right' '⌘⌥→' 'pane-focus-right'
+  emit 'Pane: Focus Up' '⌘⌥↑' 'pane-focus-up'
+  emit 'Pane: Focus Down' '⌘⌥↓' 'pane-focus-down'
+  emit 'Pane: Resize Left by 5' '' 'pane-resize-left'
+  emit 'Pane: Resize Right by 5' '' 'pane-resize-right'
+  emit 'Pane: Resize Up by 5' '' 'pane-resize-up'
+  emit 'Pane: Resize Down by 5' '' 'pane-resize-down'
+  emit 'Pane: Swap with Previous Pane' '' 'pane-swap-previous'
+  emit 'Pane: Swap with Next Pane' '' 'pane-swap-next'
+  emit 'Pane: Move into a New Window' '' 'pane-break'
+  emit 'Pane: Show Pane Numbers' '⌃Q' 'pane-numbers'
+  emit 'Pane: Toggle Synchronized Input' '' 'pane-synchronize'
+
+  emit 'Session: New Session' '' 'session-new'
+  emit 'Session: Rename Session' '' 'session-rename'
+  emit 'Session: Detach This Client' 'Prefix D' 'session-detach'
+
+  while IFS=$'\t' read -r id name; do
+    [[ "$name" == '__tmux_closed__' ]] && continue
+    name="$(clean_label "$name")"
+    marker=''
+    [[ "$id" == "$session_id" ]] && marker='  (active)'
+    emit "Session: Switch to $name$marker" '' "switch-session:$id"
+  done < <("$tmux_bin" list-sessions -F $'#{session_id}\t#{session_name}')
+
+  emit 'View: Enter Copy Mode' '' 'view-copy-mode'
+  emit 'View: Choose a Paste Buffer' '' 'view-choose-buffer'
+  emit 'View: Paste Latest Buffer' '' 'view-paste-buffer'
+  emit 'View: Clear Pane History' '' 'view-clear-history'
+  emit 'View: Toggle Mouse Support' '' 'view-toggle-mouse'
+  emit 'View: Toggle Status Bar' '' 'view-toggle-status'
+
+  emit 'Tmux: Reload Configuration' 'Prefix R' 'tmux-reload'
+  emit 'Tmux: Run an Arbitrary Command…' '' 'tmux-command'
+  emit 'Tmux: Browse All Commands' '' 'tmux-list-commands'
+  emit 'Tmux: Show All Key Bindings' '' 'tmux-list-keys'
+  emit 'Tmux: Open Advanced tmux-fzf Menu' '⌃P' 'tmux-fzf'
+}
+
+selection=''
+if ! selection="$({ build_items; } | fzf \
+  --delimiter=$'\t' \
+  --with-nth=1 \
+  --nth=1 \
+  --layout=reverse \
+  --border=none \
+  --cycle \
+  --no-multi \
+  --info=inline-right \
+  --prompt='⌘⇧P  ' \
+  --pointer='›' \
+  --header="Type to search all tmux commands  •  Enter to run  •  Esc to close  •  $session_name / $window_name" \
+  --header-first \
+  --bind='ctrl-p:up,ctrl-n:down')"; then
+  exit 0
+fi
+
+[[ -z "$selection" ]] && exit 0
+action="${selection#*$'\t'}"
+
+case "$action" in
+  quick-open-panes)
+    exec "$HOME/bin/tmux-pane-switcher"
+    ;;
+  quick-open-agents)
+    exec "$HOME/bin/tmux-pane-switcher" --agents-only --preview
+    ;;
+  window-new)
+    new_window="$("$tmux_bin" new-window -d -P -F '#{window_id}' -t "$session_id:" -c "$pane_path")"
+    "$tmux_bin" switch-client -c "$client" -t "$new_window"
+    ;;
+  restore-closed)
+    schedule_shell "$HOME/bin/tmux-undo-close" restore "$client"
+    ;;
+  window-close)
+    if [[ "$(client_format '#{session_windows}')" == '1' ]]; then
+      run_for_client confirm-before \
+        -p 'Close final window and workspace permanently (no undo)? (y/n)' \
+        "kill-window -t '$window_id'"
+    else
+      schedule_shell "$HOME/bin/tmux-undo-close" close-window "$window_id" "$client"
+    fi
+    ;;
+  window-next)
+    "$tmux_bin" switch-client -c "$client" -t "$session_id:{next}"
+    ;;
+  window-previous)
+    "$tmux_bin" switch-client -c "$client" -t "$session_id:{previous}"
+    ;;
+  window-last)
+    "$tmux_bin" switch-client -c "$client" -t "$session_id:{last}"
+    ;;
+  window-move-left)
+    "$tmux_bin" swap-window -d -s "$window_id" -t "$session_id:-1" 2>/dev/null || notify 'This window is already at the left edge'
+    "$tmux_bin" switch-client -c "$client" -t "$window_id"
+    ;;
+  window-move-right)
+    "$tmux_bin" swap-window -d -s "$window_id" -t "$session_id:+1" 2>/dev/null || notify 'This window is already at the right edge'
+    "$tmux_bin" switch-client -c "$client" -t "$window_id"
+    ;;
+  window-rename)
+    run_for_client command-prompt -I "$window_name" -p 'Rename window:' "rename-window -t '$window_id' '%%'"
+    ;;
+  switch-window:*)
+    "$tmux_bin" switch-client -c "$client" -t "${action#switch-window:}"
+    ;;
+  pane-split-right)
+    new_pane="$("$tmux_bin" split-window -d -h -P -F '#{pane_id}' -t "$pane_id" -c "$pane_path")"
+    "$tmux_bin" switch-client -c "$client" -t "$new_pane"
+    ;;
+  pane-split-down)
+    new_pane="$("$tmux_bin" split-window -d -v -P -F '#{pane_id}' -t "$pane_id" -c "$pane_path")"
+    "$tmux_bin" switch-client -c "$client" -t "$new_pane"
+    ;;
+  pane-close)
+    if [[ "$(client_format '#{window_panes}')" == '1' && "$(client_format '#{session_windows}')" == '1' ]]; then
+      run_for_client confirm-before \
+        -p 'Close final pane and workspace permanently (no undo)? (y/n)' \
+        "kill-pane -t '$pane_id'"
+    else
+      schedule_shell "$HOME/bin/tmux-undo-close" close-pane "$pane_id" "$client"
+    fi
+    ;;
+  pane-zoom)
+    "$tmux_bin" resize-pane -Z -t "$pane_id"
+    ;;
+  pane-focus-left)
+    "$tmux_bin" select-pane -L -t "$pane_id"
+    ;;
+  pane-focus-right)
+    "$tmux_bin" select-pane -R -t "$pane_id"
+    ;;
+  pane-focus-up)
+    "$tmux_bin" select-pane -U -t "$pane_id"
+    ;;
+  pane-focus-down)
+    "$tmux_bin" select-pane -D -t "$pane_id"
+    ;;
+  pane-resize-left)
+    "$tmux_bin" resize-pane -L 5 -t "$pane_id"
+    ;;
+  pane-resize-right)
+    "$tmux_bin" resize-pane -R 5 -t "$pane_id"
+    ;;
+  pane-resize-up)
+    "$tmux_bin" resize-pane -U 5 -t "$pane_id"
+    ;;
+  pane-resize-down)
+    "$tmux_bin" resize-pane -D 5 -t "$pane_id"
+    ;;
+  pane-swap-previous)
+    "$tmux_bin" swap-pane -U -t "$pane_id"
+    ;;
+  pane-swap-next)
+    "$tmux_bin" swap-pane -D -t "$pane_id"
+    ;;
+  pane-break)
+    if [[ "$(client_format '#{window_panes}')" == '1' ]]; then
+      notify 'This pane is already the only pane in its window'
+    else
+      new_window="$("$tmux_bin" break-pane -d -P -F '#{window_id}' -s "$pane_id")"
+      "$tmux_bin" switch-client -c "$client" -t "$new_window"
+    fi
+    ;;
+  pane-numbers)
+    run_for_client display-panes
+    ;;
+  pane-synchronize)
+    synchronized="$("$tmux_bin" show-option -wqv -t "$window_id" synchronize-panes)"
+    if [[ "$synchronized" == 'on' ]]; then
+      "$tmux_bin" set-option -w -t "$window_id" synchronize-panes off
+      notify 'Synchronized input: OFF'
+    else
+      "$tmux_bin" set-option -w -t "$window_id" synchronize-panes on
+      notify 'Synchronized input: ON'
+    fi
+    ;;
+  session-new)
+    run_for_client command-prompt -p 'New session name:' \
+      "new-session -d -s '%%' \\; switch-client -c '$client' -t '%%'"
+    ;;
+  session-rename)
+    run_for_client command-prompt -I "$session_name" -p 'Rename session:' "rename-session -t '$session_id' '%%'"
+    ;;
+  session-detach)
+    "$tmux_bin" detach-client -t "$client"
+    ;;
+  switch-session:*)
+    "$tmux_bin" switch-client -c "$client" -t "${action#switch-session:}"
+    ;;
+  view-copy-mode)
+    "$tmux_bin" copy-mode -e -t "$pane_id"
+    ;;
+  view-choose-buffer)
+    "$tmux_bin" choose-buffer -Z -t "$pane_id"
+    ;;
+  view-paste-buffer)
+    "$tmux_bin" paste-buffer -t "$pane_id"
+    ;;
+  view-clear-history)
+    "$tmux_bin" clear-history -t "$pane_id"
+    notify 'Pane history cleared'
+    ;;
+  view-toggle-mouse)
+    if [[ "$("$tmux_bin" show-option -gqv mouse)" == 'on' ]]; then
+      "$tmux_bin" set-option -g mouse off
+      notify 'Mouse: OFF'
+    else
+      "$tmux_bin" set-option -g mouse on
+      notify 'Mouse: ON'
+    fi
+    ;;
+  view-toggle-status)
+    if [[ "$("$tmux_bin" show-option -gqv status)" == 'on' ]]; then
+      "$tmux_bin" set-option -g status off
+      notify 'Status bar: OFF'
+    else
+      "$tmux_bin" set-option -g status on
+      notify 'Status bar: ON'
+    fi
+    ;;
+  tmux-reload)
+    "$tmux_bin" source-file "$HOME/.tmux.conf"
+    notify 'Reloaded tmux config'
+    ;;
+  tmux-command)
+    run_for_client command-prompt -T command
+    ;;
+  tmux-list-commands)
+    "$tmux_bin" list-commands | less -R
+    ;;
+  tmux-list-keys)
+    "$tmux_bin" list-keys | less -R
+    ;;
+  tmux-fzf)
+    schedule_shell env "TMUX_FZF_CLIENT=$client" "$HOME/.tmux/plugins/tmux-fzf/main.sh"
+    ;;
+esac
