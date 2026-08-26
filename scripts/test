@@ -63,8 +63,11 @@ with pathlib.Path(sys.argv[1]).open("rb") as config:
     tomllib.load(config)
 PY
 
-HOME="$test_root/home" tmux -S "$tmux_socket" -f "$test_root/tmux.conf" \
-  new-session -d -s tmux-chrome-test
+if ! HOME="$test_root/home" tmux -S "$tmux_socket" -f "$test_root/tmux.conf" \
+  new-session -d -s tmux-chrome-test 2>"$test_root/tmux.stderr"; then
+  cat "$test_root/tmux.stderr" >&2
+  exit 1
+fi
 
 default_managed="$(chezmoi --source "$repo_root" --destination "$test_root/home" \
   --override-data "$default_data" managed)"
