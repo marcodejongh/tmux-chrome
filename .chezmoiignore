@@ -22,7 +22,7 @@ bin/rovo-tmux-title
 {{ end }}
 
 {{ if or (ne .chezmoi.os "darwin") (not .tmuxChromeFeatures.macMainService) }}
-Library/LaunchAgents/com.marcodejongh.tmux-main.plist
+Library/LaunchAgents/io.github.tmux-chrome.tmux-main.plist
 bin/tmux-main-attach
 bin/plain-terminal
 .chezmoiscripts/run_onchange_after_40-tmux-main-agent.sh

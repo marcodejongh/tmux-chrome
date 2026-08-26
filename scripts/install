@@ -3,70 +3,22 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/install [options]
+Usage: ./scripts/install
 
-Preview is the default. Nothing is applied unless --apply is present.
+Starts a guided four-step installation. The installer explains and checks
+prerequisites, offers the recommended integrations, previews every managed
+change, and asks before applying configuration.
 
 Options:
-  --apply                 Apply after showing chezmoi's interactive prompts
-  --enable FEATURE       Enable one optional feature (repeatable)
-  --all-features         Enable every optional feature
-  --destination PATH     Alternate home/destination directory (for testing)
-  -h, --help             Show this help
+  -h, --help  Show this help
 
-Features:
-  host-colors, agent-titles, mac-main-service, github-pr-hints,
-  remote-clipboard
+Feature and apply flags are intentionally not supported; choose them in the
+interactive installer instead.
 EOF
-}
-
-apply=false
-destination="${HOME}"
-host_colors=false
-agent_titles=false
-mac_main_service=false
-github_pr_hints=false
-remote_clipboard=false
-
-enable_feature() {
-  case "$1" in
-    host-colors) host_colors=true ;;
-    agent-titles) agent_titles=true ;;
-    mac-main-service) mac_main_service=true ;;
-    github-pr-hints) github_pr_hints=true ;;
-    remote-clipboard) remote_clipboard=true ;;
-    *)
-      printf 'Unknown feature: %s\n\n' "$1" >&2
-      usage >&2
-      exit 2
-      ;;
-  esac
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --apply)
-      apply=true
-      shift
-      ;;
-    --enable)
-      [[ $# -ge 2 ]] || { printf '%s\n' '--enable requires a feature' >&2; exit 2; }
-      enable_feature "$2"
-      shift 2
-      ;;
-    --all-features)
-      host_colors=true
-      agent_titles=true
-      mac_main_service=true
-      github_pr_hints=true
-      remote_clipboard=true
-      shift
-      ;;
-    --destination)
-      [[ $# -ge 2 ]] || { printf '%s\n' '--destination requires a path' >&2; exit 2; }
-      destination="$2"
-      shift 2
-      ;;
     -h|--help)
       usage
       exit 0
@@ -79,47 +31,471 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-command -v chezmoi >/dev/null 2>&1 || {
-  printf '%s\n' 'chezmoi is required: https://www.chezmoi.io/install/' >&2
+test_mode="${TMUX_CHROME_INSTALL_TEST:-0}"
+if [[ "$test_mode" != 1 && ! -t 0 ]]; then
+  printf '%s\n' 'tmux-chrome uses an interactive installer; run ./scripts/install in a terminal.' >&2
+  exit 1
+fi
+
+script_dir="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="${TMUX_CHROME_INSTALL_SOURCE:-$(dirname -- "$script_dir")}"
+destination="${TMUX_CHROME_INSTALL_DESTINATION:-$HOME}"
+
+case "${TMUX_CHROME_INSTALL_PLATFORM:-$(uname -s)}" in
+  Darwin|darwin) platform=darwin ;;
+  Linux|linux) platform=linux ;;
+  *)
+    printf '%s\n' 'tmux-chrome currently supports macOS and Linux.' >&2
+    exit 1
+    ;;
+esac
+
+if [[ -t 1 && -z "${NO_COLOR:-}" && "$test_mode" != 1 ]]; then
+  bold=$'\033[1m'
+  blue=$'\033[34m'
+  green=$'\033[32m'
+  yellow=$'\033[33m'
+  reset=$'\033[0m'
+else
+  bold=""
+  blue=""
+  green=""
+  yellow=""
+  reset=""
+fi
+
+heading() {
+  printf '\n%s%sStep %s of 4 · %s%s\n' "$bold" "$blue" "$1" "$2" "$reset"
+}
+
+ok() {
+  printf '  %s✓%s %s\n' "$green" "$reset" "$1"
+}
+
+warning() {
+  printf '  %s!%s %s\n' "$yellow" "$reset" "$1"
+}
+
+die() {
+  printf '\n%sError:%s %s\n' "$bold" "$reset" "$1" >&2
   exit 1
 }
 
-script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-repo_root="$(dirname -- "$script_dir")"
+ask_yes_no() {
+  local prompt="$1"
+  local default="$2"
+  local hint reply
+
+  if [[ "$default" == yes ]]; then
+    hint='Y/n'
+  else
+    hint='y/N'
+  fi
+
+  while true; do
+    printf '%s [%s] ' "$prompt" "$hint"
+    if ! IFS= read -r reply; then
+      printf '\n' >&2
+      die 'Input ended before the installer was complete.'
+    fi
+    if [[ -z "$reply" ]]; then
+      [[ "$default" == yes ]]
+      return
+    fi
+    reply="$(printf '%s' "$reply" | tr '[:upper:]' '[:lower:]')"
+    case "$reply" in
+      y|yes) return 0 ;;
+      n|no) return 1 ;;
+      *) warning 'Please answer yes or no.' ;;
+    esac
+  done
+}
+
+refresh_path() {
+  PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"
+  export PATH
+}
+
+refresh_path
+
+tmux_version_ok() {
+  local version
+  command -v tmux >/dev/null 2>&1 || return 1
+  version="$(tmux -V 2>/dev/null)"
+  if [[ "$version" =~ ([0-9]+)\.([0-9]+) ]]; then
+    (( BASH_REMATCH[1] > 3 || (BASH_REMATCH[1] == 3 && BASH_REMATCH[2] >= 4) ))
+    return
+  fi
+  return 1
+}
+
+alacritty_present() {
+  command -v alacritty >/dev/null 2>&1 ||
+    [[ -d /Applications/Alacritty.app || -d "$HOME/Applications/Alacritty.app" ]]
+}
+
+meslo_present() {
+  local directory file
+  for directory in "$HOME/Library/Fonts" /Library/Fonts "$HOME/.local/share/fonts" /usr/local/share/fonts /usr/share/fonts; do
+    [[ -d "$directory" ]] || continue
+    for file in "$directory"/MesloLGS*NerdFont*.ttf "$directory"/MesloLGS*NF*.ttf; do
+      [[ -f "$file" ]] && return 0
+    done
+  done
+  return 1
+}
+
+core_missing=()
+collect_missing_core() {
+  core_missing=()
+  command -v chezmoi >/dev/null 2>&1 || core_missing+=(chezmoi)
+  tmux_version_ok || core_missing+=(tmux-3.4+)
+  alacritty_present || core_missing+=(Alacritty)
+  command -v fzf >/dev/null 2>&1 || core_missing+=(fzf)
+  command -v git >/dev/null 2>&1 || core_missing+=(Git)
+  command -v python3 >/dev/null 2>&1 || core_missing+=(Python-3)
+  meslo_present || core_missing+=(MesloLGS-NF)
+}
+
+print_requirement() {
+  local label="$1"
+  local purpose="$2"
+  local available="$3"
+  if [[ "$available" == true ]]; then
+    ok "$label — $purpose"
+  else
+    warning "$label — missing; $purpose"
+  fi
+}
+
+ensure_homebrew() {
+  local installer
+  command -v brew >/dev/null 2>&1 && return
+  command -v curl >/dev/null 2>&1 || die 'curl is required to install Homebrew.'
+  printf '\nInstalling Homebrew from its official installer…\n'
+  installer="$(mktemp "${TMPDIR:-/tmp}/tmux-chrome-homebrew.XXXXXX")"
+  if ! curl --fail --location --silent --show-error \
+    https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh \
+    --output "$installer"; then
+    rm -f -- "$installer"
+    die 'Could not download the Homebrew installer.'
+  fi
+  NONINTERACTIVE=1 /bin/bash "$installer"
+  rm -f -- "$installer"
+  refresh_path
+  command -v brew >/dev/null 2>&1 || die 'Homebrew installed, but brew is not on PATH. Open a new shell and run this installer again.'
+}
+
+install_macos_core() {
+  local formulae=()
+  local casks=()
+  ensure_homebrew
+
+  command -v chezmoi >/dev/null 2>&1 || formulae+=(chezmoi)
+  if ! tmux_version_ok; then
+    if brew list --formula tmux >/dev/null 2>&1; then
+      brew upgrade tmux
+    else
+      formulae+=(tmux)
+    fi
+  fi
+  command -v fzf >/dev/null 2>&1 || formulae+=(fzf)
+  command -v git >/dev/null 2>&1 || formulae+=(git)
+  command -v python3 >/dev/null 2>&1 || formulae+=(python)
+  alacritty_present || casks+=(alacritty)
+  meslo_present || casks+=(font-meslo-lg-nerd-font)
+
+  if (( ${#formulae[@]} )); then
+    brew install "${formulae[@]}"
+  fi
+  if (( ${#casks[@]} )); then
+    brew install --cask "${casks[@]}"
+  fi
+  refresh_path
+}
+
+as_root() {
+  if [[ "${EUID:-$(id -u)}" == 0 ]]; then
+    "$@"
+  else
+    command -v sudo >/dev/null 2>&1 || die "sudo is required to install Linux packages: $*"
+    sudo "$@"
+  fi
+}
+
+linux_package_manager() {
+  if command -v apt-get >/dev/null 2>&1; then
+    printf '%s' apt
+  elif command -v dnf >/dev/null 2>&1; then
+    printf '%s' dnf
+  elif command -v pacman >/dev/null 2>&1; then
+    printf '%s' pacman
+  elif command -v zypper >/dev/null 2>&1; then
+    printf '%s' zypper
+  else
+    return 1
+  fi
+}
+
+install_linux_packages() {
+  local manager="$1"
+  shift
+  (( $# )) || return 0
+  case "$manager" in
+    apt)
+      as_root apt-get update
+      as_root apt-get install --yes "$@"
+      ;;
+    dnf) as_root dnf install --assumeyes "$@" ;;
+    pacman) as_root pacman --sync --needed --noconfirm "$@" ;;
+    zypper) as_root zypper --non-interactive install "$@" ;;
+  esac
+}
+
+install_linux_font() {
+  local font_tmp archive extracted file found
+  command -v curl >/dev/null 2>&1 || die 'curl is required to install MesloLGS NF.'
+  command -v python3 >/dev/null 2>&1 || die 'Python 3 is required to unpack MesloLGS NF.'
+  font_tmp="$(mktemp -d "${TMPDIR:-/tmp}/tmux-chrome-font.XXXXXX")"
+  archive="$font_tmp/Meslo.zip"
+  extracted="$font_tmp/extracted"
+  mkdir -p "$extracted" "$HOME/.local/share/fonts"
+  if ! curl --fail --location --silent --show-error \
+    https://github.com/ryanoasis/nerd-fonts/releases/latest/download/Meslo.zip \
+    --output "$archive"; then
+    rm -rf -- "$font_tmp"
+    die 'Could not download MesloLGS NF from Nerd Fonts.'
+  fi
+  python3 -m zipfile -e "$archive" "$extracted"
+  found=false
+  for file in "$extracted"/MesloLGSNerdFont-*.ttf; do
+    [[ -f "$file" ]] || continue
+    cp -f -- "$file" "$HOME/.local/share/fonts/"
+    found=true
+  done
+  rm -rf -- "$font_tmp"
+  [[ "$found" == true ]] || die 'The Nerd Fonts archive did not contain MesloLGS NF.'
+  if command -v fc-cache >/dev/null 2>&1; then
+    fc-cache -f "$HOME/.local/share/fonts" >/dev/null
+  fi
+}
+
+install_linux_chezmoi() {
+  local installer
+  command -v chezmoi >/dev/null 2>&1 && return
+  command -v curl >/dev/null 2>&1 || die 'curl is required to install chezmoi.'
+  installer="$(mktemp "${TMPDIR:-/tmp}/tmux-chrome-chezmoi.XXXXXX")"
+  if ! curl --fail --location --silent --show-error https://get.chezmoi.io --output "$installer"; then
+    rm -f -- "$installer"
+    die 'Could not download the official chezmoi installer.'
+  fi
+  mkdir -p "$HOME/.local/bin"
+  sh "$installer" -b "$HOME/.local/bin"
+  rm -f -- "$installer"
+  refresh_path
+}
+
+install_linux_core() {
+  local manager
+  local packages=()
+  manager="$(linux_package_manager)" || die 'No supported Linux package manager found. Supported: apt, dnf, pacman, and zypper.'
+
+  command -v curl >/dev/null 2>&1 || packages+=(curl)
+  command -v git >/dev/null 2>&1 || packages+=(git)
+  command -v fzf >/dev/null 2>&1 || packages+=(fzf)
+  alacritty_present || packages+=(alacritty)
+  tmux_version_ok || packages+=(tmux)
+  if ! command -v python3 >/dev/null 2>&1; then
+    if [[ "$manager" == pacman ]]; then packages+=(python); else packages+=(python3); fi
+  fi
+
+  install_linux_packages "$manager" "${packages[@]}"
+  refresh_path
+  install_linux_chezmoi
+  meslo_present || install_linux_font
+}
+
+heading 1 'Check and install prerequisites'
+printf '%s\n' 'These tools make the workflow functional; missing items can be installed as one guided action:'
+
+if [[ "$test_mode" == 1 ]]; then
+  print_requirement 'chezmoi' 'builds the preview and safely applies selected files' true
+  print_requirement 'tmux 3.4+' 'provides tabs, panes, restore behavior, and the macOS service mode' true
+  print_requirement 'Alacritty' 'turns familiar desktop shortcuts into tmux commands' true
+  print_requirement 'fzf' 'powers searchable palettes and pane navigation' true
+  print_requirement 'Git' 'downloads and updates tmux-chrome and its plugins' true
+  print_requirement 'Python 3' 'runs small portable helper programs' true
+  print_requirement 'MesloLGS NF' 'renders the configured symbols and status icons correctly' true
+  ok 'Automated test mode leaves system packages unchanged.'
+else
+  command -v chezmoi >/dev/null 2>&1 && present=true || present=false
+  print_requirement 'chezmoi' 'builds the preview and safely applies selected files' "$present"
+  tmux_version_ok && present=true || present=false
+  print_requirement 'tmux 3.4+' 'provides tabs, panes, restore behavior, and the macOS service mode' "$present"
+  alacritty_present && present=true || present=false
+  print_requirement 'Alacritty' 'turns familiar desktop shortcuts into tmux commands' "$present"
+  command -v fzf >/dev/null 2>&1 && present=true || present=false
+  print_requirement 'fzf' 'powers searchable palettes and pane navigation' "$present"
+  command -v git >/dev/null 2>&1 && present=true || present=false
+  print_requirement 'Git' 'downloads and updates tmux-chrome and its plugins' "$present"
+  command -v python3 >/dev/null 2>&1 && present=true || present=false
+  print_requirement 'Python 3' 'runs small portable helper programs' "$present"
+  meslo_present && present=true || present=false
+  print_requirement 'MesloLGS NF' 'renders the configured symbols and status icons correctly' "$present"
+
+  collect_missing_core
+  if (( ${#core_missing[@]} )); then
+    printf '\nMissing: %s\n' "${core_missing[*]}"
+    if [[ "$platform" == darwin ]]; then
+      printf '%s\n' 'Homebrew will install command-line tools, Alacritty, and the font. If Homebrew is missing, its official installer runs first.'
+    else
+      printf '%s\n' 'Your system package manager will install applications; official chezmoi and Nerd Fonts downloads fill any gaps.'
+    fi
+    if ask_yes_no 'Install the missing prerequisites now?' yes; then
+      if [[ "$platform" == darwin ]]; then
+        install_macos_core
+      else
+        install_linux_core
+      fi
+      collect_missing_core
+      (( ${#core_missing[@]} == 0 )) || die "Prerequisite installation finished, but these are still unavailable: ${core_missing[*]}"
+      ok 'All prerequisites are ready.'
+    else
+      die 'The missing prerequisites are required. No tmux-chrome configuration was changed.'
+    fi
+  else
+    ok 'All prerequisites are already installed.'
+  fi
+fi
+
+host_colors=false
+agent_titles=false
+mac_main_service=false
+github_pr_hints=false
+remote_clipboard=false
+
+heading 2 'Choose integrations'
+printf '%s\n' 'Recommended: install every integration available on this operating system. Each is portable or safely ignored when its companion tool is absent.'
+printf '\n%sHost colors%s\n' "$bold" "$reset"
+printf '%s\n' '  Gives each host a distinct status-bar color. The public default is neutral; your local hostname-to-color file stays on your machine.'
+printf '\n%sAgent pane titles%s\n' "$bold" "$reset"
+printf '%s\n' '  Adds Claude Code, Codex, and Rovo pane titles and attention states. jq merges Claude hooks without replacing unrelated settings.'
+if [[ "$platform" == darwin ]]; then
+  printf '\n%smacOS main service%s\n' "$bold" "$reset"
+  printf '%s\n' '  Makes launchd own the long-lived tmux server instead of Alacritty. This avoids the annoying macOS “Terminal is trying to access …” privacy prompts that can occur when tmux is launched as part of Alacritty.'
+  printf '%s\n' '  It also gives every terminal client independent focus over the same shared windows.'
+else
+  printf '\n%sGitHub PR hints%s\n' "$bold" "$reset"
+  printf '%s\n' '  Makes #1234 and owner/repo#1234 clickable in Alacritty. It uses an authenticated GitHub CLI session.'
+  printf '\n%sRemote clipboard%s\n' "$bold" "$reset"
+  printf '%s\n' '  Lets remote applications write—but never read—the local clipboard through OSC 52. Enable only on remote hosts you trust.'
+fi
+
+if ask_yes_no 'Enable the recommended set above?' yes; then
+  host_colors=true
+  agent_titles=true
+  if [[ "$platform" == darwin ]]; then
+    mac_main_service=true
+  else
+    github_pr_hints=true
+    remote_clipboard=true
+  fi
+else
+  printf '\nChoose individual integrations (the safe custom default is no):\n'
+  ask_yes_no 'Enable host colors?' no && host_colors=true || true
+  ask_yes_no 'Enable agent pane titles?' no && agent_titles=true || true
+  if [[ "$platform" == darwin ]]; then
+    ask_yes_no 'Enable the macOS main service?' no && mac_main_service=true || true
+  else
+    ask_yes_no 'Enable GitHub PR hints?' no && github_pr_hints=true || true
+    ask_yes_no 'Enable the remote clipboard?' no && remote_clipboard=true || true
+  fi
+fi
+
+optional_missing=()
+[[ "$agent_titles" == false ]] || command -v jq >/dev/null 2>&1 || optional_missing+=(jq)
+[[ "$github_pr_hints" == false ]] || command -v gh >/dev/null 2>&1 || optional_missing+=(gh)
+if (( ${#optional_missing[@]} )) && [[ "$test_mode" != 1 ]]; then
+  printf '\nSelected integrations also need: %s\n' "${optional_missing[*]}"
+  if ! ask_yes_no 'Install these integration tools now?' yes; then
+    die 'Selected integrations are missing required tools. No tmux-chrome configuration was changed.'
+  fi
+  if [[ "$platform" == darwin ]]; then
+    ensure_homebrew
+    brew install "${optional_missing[@]}"
+  else
+    manager="$(linux_package_manager)" || die 'No supported Linux package manager found for integration tools.'
+    install_linux_packages "$manager" "${optional_missing[@]}"
+  fi
+  [[ "$agent_titles" == false ]] || command -v jq >/dev/null 2>&1 || die 'jq is still unavailable.'
+  [[ "$github_pr_hints" == false ]] || command -v gh >/dev/null 2>&1 || die 'GitHub CLI is still unavailable.'
+fi
+
+if [[ "$github_pr_hints" == true && "$test_mode" != 1 ]] && ! gh auth status >/dev/null 2>&1; then
+  warning 'GitHub CLI is installed but not authenticated, so PR hints cannot open references yet.'
+  if ask_yes_no 'Authenticate GitHub CLI now?' yes; then
+    gh auth login
+  else
+    warning 'PR hints will become active after you run gh auth login.'
+  fi
+fi
+
 override_data="$(printf '{"tmuxChromeFeatures":{"hostColors":%s,"agentTitles":%s,"macMainService":%s,"githubPrHints":%s,"remoteClipboard":%s}}' \
   "$host_colors" "$agent_titles" "$mac_main_service" "$github_pr_hints" "$remote_clipboard")"
 
-runtime_dir=""
-if [[ "$apply" == true ]]; then
-  if [[ "$destination" == "$HOME" ]]; then
-    state_base="${XDG_STATE_HOME:-$HOME/.local/state}"
-    cache_base="${XDG_CACHE_HOME:-$HOME/.cache}"
-  else
-    state_base="$destination/.local/state"
-    cache_base="$destination/.cache"
-  fi
-  state_file="$state_base/tmux-chrome/chezmoi.boltdb"
-  cache_dir="$cache_base/tmux-chrome/chezmoi"
-  mkdir -p "$(dirname -- "$state_file")" "$cache_dir"
-else
-  runtime_dir="$(mktemp -d "${TMPDIR:-/tmp}/tmux-chrome-preview.XXXXXX")"
-  state_file="$runtime_dir/chezmoi.boltdb"
-  cache_dir="$runtime_dir/cache"
-  cleanup() {
-    rm -rf -- "$runtime_dir"
-  }
-  trap cleanup EXIT
-fi
+runtime_dir="$(mktemp -d "${TMPDIR:-/tmp}/tmux-chrome-preview.XXXXXX")"
+cleanup() {
+  rm -rf -- "$runtime_dir"
+}
+trap cleanup EXIT
 
-printf '%s\n' 'tmux-chrome feature selection:'
+preview_args=(
+  --config /dev/null
+  --config-format toml
+  --source "$repo_root"
+  --destination "$destination"
+  --cache "$runtime_dir/cache"
+  --persistent-state "$runtime_dir/chezmoi.boltdb"
+  --override-data "$override_data"
+)
+
+heading 3 'Review the exact changes'
+printf '%s\n' 'chezmoi now renders this checkout as an isolated source. It does not initialize, replace, or read your normal chezmoi source.'
+printf 'Destination: %s\n\n' "$destination"
 printf '  host-colors:      %s\n' "$host_colors"
 printf '  agent-titles:     %s\n' "$agent_titles"
 printf '  mac-main-service: %s\n' "$mac_main_service"
 printf '  github-pr-hints:  %s\n' "$github_pr_hints"
 printf '  remote-clipboard: %s\n' "$remote_clipboard"
-printf '\nDestination: %s\n\n' "$destination"
 
-chezmoi_args=(
+managed_count="$(chezmoi "${preview_args[@]}" managed | wc -l | tr -d ' ')"
+printf '\nchezmoi would manage %s targets. The diff below is a preview only:\n\n' "$managed_count"
+if [[ "$test_mode" == 1 ]]; then
+  ok 'Automated test mode validated the rendered target list without writing files.'
+else
+  chezmoi "${preview_args[@]}" diff
+  ok 'Preview complete; no tmux-chrome configuration files were changed.'
+fi
+
+heading 4 'Apply interactively'
+printf '%s\n' 'If you continue, chezmoi will ask before each material file change. Package installations approved in Step 1 are already complete; this step applies only configuration.'
+if ! ask_yes_no 'Apply the previewed configuration now?' no; then
+  printf '\nNothing from the preview was applied. Run ./scripts/install whenever you are ready.\n'
+  exit 0
+fi
+
+if [[ "$destination" == "$HOME" ]]; then
+  state_base="${XDG_STATE_HOME:-$HOME/.local/state}"
+  cache_base="${XDG_CACHE_HOME:-$HOME/.cache}"
+else
+  state_base="$destination/.local/state"
+  cache_base="$destination/.cache"
+fi
+state_file="$state_base/tmux-chrome/chezmoi.boltdb"
+cache_dir="$cache_base/tmux-chrome/chezmoi"
+mkdir -p "$(dirname -- "$state_file")" "$cache_dir"
+
+apply_args=(
   --config /dev/null
   --config-format toml
   --source "$repo_root"
@@ -129,9 +505,5 @@ chezmoi_args=(
   --override-data "$override_data"
 )
 
-if [[ "$apply" == true ]]; then
-  exec chezmoi "${chezmoi_args[@]}" apply --interactive
-fi
-
-printf '%s\n' 'Preview only. Re-run with --apply to install.'
-chezmoi "${chezmoi_args[@]}" diff
+chezmoi "${apply_args[@]}" apply --interactive
+ok 'tmux-chrome installation complete.'

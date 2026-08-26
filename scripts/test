@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+script_dir="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(dirname -- "$script_dir")"
 
-for dependency in chezmoi git python3 tmux zsh; do
+for dependency in chezmoi fzf git python3 tmux zsh; do
   command -v "$dependency" >/dev/null 2>&1 || {
     printf 'Required test dependency not found: %s\n' "$dependency" >&2
     exit 1
@@ -81,6 +81,18 @@ if grep -q 'bin/claude-tmux-title' <<<"$default_managed"; then
 fi
 grep -q 'bin/claude-tmux-title' <<<"$all_managed"
 grep -q 'bin/tmux-host-color' <<<"$all_managed"
+
+mkdir -p "$test_root/installer-home"
+printf '\n\n' | \
+  TMUX_CHROME_INSTALL_TEST=1 \
+  TMUX_CHROME_INSTALL_PLATFORM=linux \
+  TMUX_CHROME_INSTALL_DESTINATION="$test_root/installer-home" \
+  "$repo_root/scripts/install" >"$test_root/installer.out"
+grep -q 'Step 1 of 4' "$test_root/installer.out"
+grep -q 'Recommended: install every integration' "$test_root/installer.out"
+grep -q 'github-pr-hints:  true' "$test_root/installer.out"
+grep -q 'Automated test mode validated the rendered target list' "$test_root/installer.out"
+[[ ! -e "$test_root/installer-home/.tmux.conf" ]]
 
 host_name="$(hostname -s 2>/dev/null || hostname)"
 printf 'default colour235 colour250\n' >"$test_root/base-colors.conf"
