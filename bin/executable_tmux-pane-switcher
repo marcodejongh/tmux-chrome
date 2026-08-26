@@ -4,7 +4,12 @@ set -euo pipefail
 tmux_bin="${TMUX_BIN:-tmux}"
 pr_cache_bin="${TMUX_PR_CACHE_BIN:-$HOME/bin/tmux-pr-cache}"
 stash_session="${TMUX_UNDO_CLOSE_SESSION:-__tmux_closed__}"
+content_lines="${TMUX_SWITCHER_CONTENT_LINES:-500}"
+content_maxchars="${TMUX_SWITCHER_CONTENT_MAXCHARS:-8000}"
 tmp_files=()
+
+[[ "$content_lines" =~ ^[1-9][0-9]*$ ]] || content_lines=500
+[[ "$content_maxchars" =~ ^[1-9][0-9]*$ ]] || content_maxchars=8000
 
 cleanup() {
   rm -f "${tmp_files[@]}" 2>/dev/null || true
@@ -38,6 +43,7 @@ touch_pane() {
 
 agents_only=0
 do_preview=0
+search_content=0
 client=''
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -50,6 +56,9 @@ while [[ $# -gt 0 ]]; do
       ;;
     --preview)
       do_preview=1
+      ;;
+    --search-content)
+      search_content=1
       ;;
     --client)
       [[ $# -ge 2 ]] || {
@@ -95,6 +104,26 @@ elif command -v tmux-pr-cache >/dev/null 2>&1; then
   tmux-pr-cache read-cache >"$worktree_cache_file" 2>/dev/null || true
 fi
 
+# Optionally make pane scrollback searchable. Keep it in a hidden fzf field so
+# the result rows stay compact, and avoid capturing panes excluded by
+# --agents-only or the soft-close stash.
+content_file=''
+if [[ "$search_content" == "1" ]]; then
+  content_file="$(mktemp "${TMPDIR:-/tmp}/tmux-pane-switcher-content.XXXXXX")"
+  tmp_files+=("$content_file")
+  while IFS=$'\t' read -r pane_id pane_agent pane_session; do
+    if [[ -z "$pane_id" || "$pane_session" == "$stash_session" ]]; then
+      continue
+    fi
+    if [[ "$agents_only" == "1" && -z "${pane_agent// /}" ]]; then
+      continue
+    fi
+    snippet="$("$tmux_bin" capture-pane -p -J -t "$pane_id" -S -"$content_lines" 2>/dev/null \
+      | tr '\n\t\r' '   ' | cut -c1-"$content_maxchars" || true)"
+    printf '%s\t%s\n' "$pane_id" "$snippet" >>"$content_file"
+  done < <("$tmux_bin" list-panes -aF '#{pane_id}\t#{@agent_title}\t#{session_name}')
+fi
+
 fzf_prompt='pane> '
 if [[ "$agents_only" == "1" ]]; then
   fzf_prompt='agent> '
@@ -104,7 +133,7 @@ fi
 fzf_preview=()
 if [[ "$do_preview" == "1" ]]; then
   fzf_preview=(
-    --preview "tmux display-message -p -t {7} '#{session_name}:#{window_index}.#{pane_index}  #{pane_current_command}  #{pane_current_path}'; echo; tmux capture-pane -e -p -J -t {7} -S -100 2>/dev/null | tail -n 100"
+    --preview "tmux display-message -p -t {7} '#{session_name}:#{window_index}.#{pane_index}  #{pane_current_command}  #{pane_current_path}'; echo; tmux capture-pane -e -p -J -t {7} -S -$content_lines 2>/dev/null | tail -n $content_lines"
     --preview-window 'right,60%,border-left,follow'
   )
 fi
@@ -112,7 +141,7 @@ fi
 selection=''
 fzf_status=0
 selection="$(
-  awk -F '\t' -v current_pane="$current_pane" -v worktree_cache_file="$worktree_cache_file" -v agents_only="$agents_only" -v stash_session="$stash_session" '
+  awk -F '\t' -v current_pane="$current_pane" -v worktree_cache_file="$worktree_cache_file" -v agents_only="$agents_only" -v stash_session="$stash_session" -v content_file="$content_file" -v search_content="$search_content" '
       BEGIN {
         while ((getline line < worktree_cache_file) > 0) {
           split(line, parts, "\t")
@@ -125,6 +154,16 @@ selection="$(
           cache_pr[cache_count] = clean(parts[3])
         }
         close(worktree_cache_file)
+
+        if (search_content && content_file != "") {
+          while ((getline line < content_file) > 0) {
+            tab = index(line, "\t")
+            if (tab > 0) {
+              pane_content[substr(line, 1, tab - 1)] = substr(line, tab + 1)
+            }
+          }
+          close(content_file)
+        }
       }
 
       function clean(value) {
@@ -239,7 +278,8 @@ selection="$(
         }
         row = row "  |  " target
 
-        print current_rank "\t" priority "\t" last_used "\t" session "\t" window_index "\t" pane_index "\t" pane_id "\t" row
+        searchable_content = search_content ? "\t" pane_content[pane_id] : ""
+        print current_rank "\t" priority "\t" last_used "\t" session "\t" window_index "\t" pane_index "\t" pane_id "\t" row searchable_content
       }
     ' "$panes_file" |
     sort -t $'\t' -k1,1n -k2,2n -k3,3nr -k4,4 -k5,5n -k6,6n |

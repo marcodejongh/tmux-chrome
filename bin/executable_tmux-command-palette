@@ -355,9 +355,9 @@ run_action() {
       ;;
     quick-open-agents)
       if [[ "$mode" == 'palette' ]]; then
-        exec "$switcher_bin" --client "$client" --agents-only --preview
+        exec "$switcher_bin" --client "$client" --agents-only --preview --search-content
       else
-        open_popup '98%' '96%' "$switcher_bin" --client "$client" --agents-only --preview
+        open_popup '98%' '96%' "$switcher_bin" --client "$client" --agents-only --preview --search-content
       fi
       ;;
     attention-next)
