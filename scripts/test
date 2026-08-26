@@ -32,9 +32,9 @@ PY
 done < <(git -C "$repo_root" ls-files 'bin/*' '.chezmoiscripts/*' 'scripts/*')
 
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/tmux-chrome-test.XXXXXX")"
-tmux_socket="$test_root/tmux.sock"
+tmux_socket="tmux-chrome-test-$$"
 cleanup() {
-  tmux -S "$tmux_socket" kill-server >/dev/null 2>&1 || true
+  tmux -L "$tmux_socket" kill-server >/dev/null 2>&1 || true
   rm -rf -- "$test_root"
 }
 trap cleanup EXIT
@@ -54,6 +54,11 @@ render() {
 render "$default_data" '.tmux.conf' "$test_root/tmux.conf"
 render "$default_data" '.config/alacritty/alacritty.toml' "$test_root/alacritty.toml"
 
+mkdir -p "$test_root/home/bin"
+cp "$repo_root/bin/executable_tmux-command-palette" "$test_root/home/bin/tmux-command-palette"
+cp "$repo_root/bin/executable_tmux-pane-switcher" "$test_root/home/bin/tmux-pane-switcher"
+chmod +x "$test_root/home/bin/tmux-command-palette" "$test_root/home/bin/tmux-pane-switcher"
+
 python3 - "$test_root/alacritty.toml" <<'PY'
 import pathlib
 import sys
@@ -63,11 +68,125 @@ with pathlib.Path(sys.argv[1]).open("rb") as config:
     tomllib.load(config)
 PY
 
-if ! HOME="$test_root/home" tmux -S "$tmux_socket" -f "$test_root/tmux.conf" \
-  new-session -d -s tmux-chrome-test 2>"$test_root/tmux.stderr"; then
+if ! HOME="$test_root/home" tmux -L "$tmux_socket" -f "$test_root/tmux.conf" \
+  new-session -d -s tmux-chrome-test 'sleep 30' 2>"$test_root/tmux.stderr"; then
   cat "$test_root/tmux.stderr" >&2
   exit 1
 fi
+
+python3 - "$tmux_socket" "$test_root/home" <<'PY'
+import fcntl
+import os
+import pty
+import select
+import signal
+import struct
+import sys
+import termios
+import time
+
+socket_name, test_home = sys.argv[1:]
+start_read, start_write = os.pipe()
+pid, master = pty.fork()
+if pid == 0:
+    os.close(start_write)
+    os.read(start_read, 1)
+    os.close(start_read)
+    environment = os.environ.copy()
+    environment.update(HOME=test_home, TERM="xterm-256color")
+    environment.pop("TMUX", None)
+    os.execvpe(
+        "tmux",
+        ["tmux", "-L", socket_name, "attach-session", "-t", "tmux-chrome-test"],
+        environment,
+    )
+
+os.close(start_read)
+fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
+os.write(start_write, b"1")
+os.close(start_write)
+
+
+def read_for(seconds):
+    output = bytearray()
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        timeout = max(0, min(0.1, deadline - time.monotonic()))
+        ready, _, _ = select.select([master], [], [], timeout)
+        if not ready:
+            continue
+        try:
+            output.extend(os.read(master, 65536))
+        except OSError:
+            break
+    return bytes(output)
+
+
+def read_until(needle, seconds):
+    output = bytearray()
+    deadline = time.monotonic() + seconds
+    while needle not in output and time.monotonic() < deadline:
+        timeout = max(0, min(0.1, deadline - time.monotonic()))
+        ready, _, _ = select.select([master], [], [], timeout)
+        if not ready:
+            continue
+        try:
+            output.extend(os.read(master, 65536))
+        except OSError:
+            break
+    return bytes(output)
+
+
+try:
+    initial_output = read_for(0.5)
+    try:
+        os.write(master, b"\x1b[5;30018~")
+    except OSError as error:
+        raise RuntimeError(
+            "attached tmux client exited before the palette key could be sent; "
+            f"captured output: {initial_output[-2000:]!r}"
+        ) from error
+    palette_output = read_until(b"Quick Open: All Panes", 8)
+    if b"Quick Open: All Panes" not in palette_output:
+        raise RuntimeError(
+            "command palette did not render through the attached-client PTY; "
+            f"captured tail: {palette_output[-2000:]!r}"
+        )
+    os.write(master, b"\x1b")
+    read_for(0.5)
+    os.write(master, b"\x02d")
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        finished, _ = os.waitpid(pid, os.WNOHANG)
+        if finished == pid:
+            pid = 0
+            break
+        time.sleep(0.05)
+finally:
+    os.close(master)
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+        os.waitpid(pid, 0)
+PY
+
+tmux_wrapper="$test_root/tmux-wrapper"
+notice_log="$test_root/pane-switcher-notices"
+# The single-quoted lines are literal source for the temporary wrapper.
+# shellcheck disable=SC2016
+printf '%s\n' \
+  '#!/bin/sh' \
+  'if [ "$1" = display-message ]; then' \
+  '  printf "%s\\n" "$*" >>"$TMUX_NOTICE_LOG"' \
+  '  exit 0' \
+  'fi' \
+  'exec tmux -L "$TMUX_TEST_SOCKET" "$@"' >"$tmux_wrapper"
+chmod +x "$tmux_wrapper"
+TMUX_BIN="$tmux_wrapper" \
+  TMUX_TEST_SOCKET="$tmux_socket" \
+  TMUX_NOTICE_LOG="$notice_log" \
+  HOME="$test_root/home" \
+  bash "$repo_root/bin/executable_tmux-pane-switcher" --agents-only
+grep -q 'No agent panes found' "$notice_log"
 
 default_managed="$(chezmoi --source "$repo_root" --destination "$test_root/home" \
   --override-data "$default_data" managed)"

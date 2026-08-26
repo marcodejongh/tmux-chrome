@@ -771,9 +771,8 @@ build_items() {
   emit 'Tmux: Open Advanced tmux-fzf Menu' 'Ctrl+P' 'plugin category process clipboard keybinding' 'tmux-fzf'
 }
 
-error_file="$(mktemp "${TMPDIR:-/tmp}/tmux-command-palette-error.XXXXXX")"
-trap 'rm -f "$error_file"' EXIT
-
+# fzf renders its interactive interface on stderr. Keep stderr attached to the
+# popup PTY; redirecting it to an error file makes a healthy palette invisible.
 set +e
 selection="$({ build_items; } | fzf \
   --delimiter=$'\t' \
@@ -787,14 +786,13 @@ selection="$({ build_items; } | fzf \
   --prompt='command> ' \
   --pointer='>' \
   --header="Type to search commands  |  Enter: run  |  Esc: close  |  $session_name / $window_name" \
-  --bind='ctrl-p:up,ctrl-n:down' 2>"$error_file")"
+  --bind='ctrl-p:up,ctrl-n:down')"
 fzf_status=$?
 set -e
 
 if [[ "$fzf_status" -ne 0 ]]; then
   if [[ "$fzf_status" -ne 1 && "$fzf_status" -ne 130 ]]; then
-    fzf_error="$(head -n 1 "$error_file" 2>/dev/null || true)"
-    notify "Command Palette failed${fzf_error:+: $fzf_error}"
+    notify "Command Palette failed (fzf exit $fzf_status)"
   fi
   exit 0
 fi
