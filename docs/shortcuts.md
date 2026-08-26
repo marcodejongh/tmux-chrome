@@ -1,9 +1,12 @@
 # tmux Chrome / VS Code cheatsheet
 
+> **What is Primary?** It means **Command (⌘)** on macOS and **Super** on
+> Linux—the key usually marked with a Windows logo. Alacritty translates these
+> shortcuts into private tmux key sequences; the fallback bindings work in
+> other terminals.
+
 tmux calls a Chrome-style **tab** a **window**, a VS Code-style panel/editor
-group a **pane**, and a workspace a **session**. On macOS, **Primary** means
-Command. On Linux, it means Super. Alacritty translates these shortcuts into
-private tmux key sequences; the fallback bindings work in other terminals.
+group a **pane**, and a workspace a **session**.
 
 ## Everyday shortcuts (no prefix)
 

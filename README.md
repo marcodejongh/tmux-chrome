@@ -10,9 +10,9 @@ users to memorize tmux's vocabulary first.
 | VS Code editor group or panel | pane |
 | Workspace | session |
 
-On macOS, **Primary** means Command. On Linux, it means Super. Alacritty turns
-those shortcuts into private tmux key sequences, while terminal-independent
-fallbacks remain available.
+> **What is Primary?** It means **Command (⌘)** on macOS and **Super** on
+> Linux—the key usually marked with a Windows logo. Alacritty turns these
+> shortcuts into private tmux key sequences.
 
 ## Highlights
 
