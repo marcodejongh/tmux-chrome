@@ -1,0 +1,235 @@
+# VibeTunnel tmux configuration
+set -g mouse on
+set -g history-limit 50000
+set -g default-terminal "screen-256color"
+set -ga terminal-overrides ",xterm-256color:Tc"
+
+# Ring the bell if any background window rang a bell
+set -g bell-action any
+
+# set first window to index 1 (not 0) to map more to the keyboard layout
+set -g base-index 1
+setw -g pane-base-index 1
+set -g renumber-windows on
+
+# Private Alacritty escape sequences and actions for macOS Command and Linux
+# Super shortcuts. Both sides are generated from .chezmoidata/tmux-keys.yaml.
+{{ range .tmuxChromeKeys -}}
+set -s user-keys[{{ .user }}] "\e[5;{{ .code }}~" # {{ .description }}
+{{ end }}
+
+# pass through xterm keys
+set -g xterm-keys on
+
+# Keep nested SSH/tmux sessions responsive; tmux's default escape delay is 500ms.
+set -sg escape-time 10
+
+# Use vi keybindings for tmux commandline input and copy mode
+set -g status-keys vi
+setw -g mode-keys vi
+
+###########################################################################
+# General keymap
+
+bind-key C-d detach-client
+bind-key C-c run-shell "$HOME/bin/tmux-command-palette run window-new #{client_name}"
+bind R refresh-client
+
+# reload tmux config
+unbind r
+bind r source-file ~/.tmux.conf \; display 'Reloaded tmux config.'
+
+###########################################################################
+# Window management / navigation
+
+# Easy window splitting
+bind | split-window -h -c "#{pane_current_path}"
+bind - split-window -v -c "#{pane_current_path}"
+unbind s
+unbind C-s
+bind-key s split-window -c "#{pane_current_path}"
+bind-key C-s split-window -c "#{pane_current_path}"
+unbind v
+unbind C-v
+bind-key v split-window -h -c "#{pane_current_path}"
+bind-key C-v split-window -h -c "#{pane_current_path}"
+
+# move between windows
+bind-key C-h previous-window
+bind-key C-l next-window
+bind-key -n M-Left previous-window
+bind-key -n M-Right next-window
+
+# Chrome-style window/tab creation, navigation, reordering, and selection.
+bind -n C-t run-shell "$HOME/bin/tmux-command-palette run window-new #{client_name}"
+bind -n C-PgDn run-shell "$HOME/bin/tmux-command-palette run window-next #{client_name}"
+bind -n C-PgUp run-shell "$HOME/bin/tmux-command-palette run window-previous #{client_name}"
+bind -n C-S-Left run-shell "$HOME/bin/tmux-command-palette run window-move-left #{client_name}"
+bind -n C-S-Right run-shell "$HOME/bin/tmux-command-palette run window-move-right #{client_name}"
+bind -n M-1 run-shell "$HOME/bin/tmux-command-palette run window-select-index:1 #{client_name}"
+bind -n M-2 run-shell "$HOME/bin/tmux-command-palette run window-select-index:2 #{client_name}"
+bind -n M-3 run-shell "$HOME/bin/tmux-command-palette run window-select-index:3 #{client_name}"
+bind -n M-4 run-shell "$HOME/bin/tmux-command-palette run window-select-index:4 #{client_name}"
+bind -n M-5 run-shell "$HOME/bin/tmux-command-palette run window-select-index:5 #{client_name}"
+bind -n M-6 run-shell "$HOME/bin/tmux-command-palette run window-select-index:6 #{client_name}"
+bind -n M-7 run-shell "$HOME/bin/tmux-command-palette run window-select-index:7 #{client_name}"
+bind -n M-8 run-shell "$HOME/bin/tmux-command-palette run window-select-index:8 #{client_name}"
+bind -n M-9 run-shell "$HOME/bin/tmux-command-palette run window-select-last #{client_name}"
+
+{{ range .tmuxChromeKeys -}}
+bind -n User{{ .user }} run-shell{{ if .background }} -b{{ end }} "$HOME/bin/tmux-command-palette run {{ .action }} #{client_name}"
+{{ end }}
+
+# C-\ (no prefix) to skip to last window we were in before this one
+bind -n "C-\\" run-shell "$HOME/bin/tmux-command-palette run window-last #{client_name}"
+
+# C-Space (no prefix) to tab to next window
+bind -n C-Space run-shell "$HOME/bin/tmux-command-palette run window-next #{client_name}"
+
+# Session management
+bind S run-shell "$HOME/bin/tmux-command-palette run session-new #{client_name}"
+
+# Compact every pane in the session into tiled windows of at most four panes,
+# or expand the session back to one pane per window.
+bind g run-shell "$HOME/bin/tmux-command-palette run pane-gather-session #{client_name}"
+bind G run-shell "$HOME/bin/tmux-command-palette run pane-ungather-session #{client_name}"
+
+###########################################################################
+# Pane management / navigation
+bind C-k send-key C-k
+
+# Prefix-free pane fallbacks that work outside Alacritty. Ctrl+W is
+# intentionally left to the shell/readline delete-previous-word action.
+bind -n M-h run-shell "$HOME/bin/tmux-command-palette run pane-focus-left #{client_name}"
+bind -n M-j run-shell "$HOME/bin/tmux-command-palette run pane-focus-down #{client_name}"
+bind -n M-k run-shell "$HOME/bin/tmux-command-palette run pane-focus-up #{client_name}"
+bind -n M-l run-shell "$HOME/bin/tmux-command-palette run pane-focus-right #{client_name}"
+bind -n "M-\\" run-shell "$HOME/bin/tmux-command-palette run pane-last #{client_name}"
+bind -n F11 run-shell "$HOME/bin/tmux-command-palette run pane-zoom #{client_name}"
+bind -n C-M-w run-shell "$HOME/bin/tmux-command-palette run window-close #{client_name}"
+
+# Pane resize in all four directions using vi bindings
+bind-key J resize-pane -D
+bind-key K resize-pane -U
+bind-key H resize-pane -L
+bind-key L resize-pane -R
+
+# Ctrl+q to display pane numbers for quick jumping (no prefix needed)
+bind -n C-q display-panes
+
+# easily toggle synchronization (mnemonic: e is for echo)
+bind e setw synchronize-panes on
+bind E setw synchronize-panes off
+
+###########################################################################
+# Scrollback / copy mode (vi-style)
+
+unbind [
+unbind ]
+bind-key -T edit-mode-vi Up send-keys -X history-up
+bind-key -T edit-mode-vi Down send-keys -X history-down
+unbind-key -T copy-mode-vi Space     ;   bind-key -T copy-mode-vi v send-keys -X begin-selection
+unbind-key -T copy-mode-vi C-v       ;   bind-key -T copy-mode-vi C-v send-keys -X rectangle-toggle
+unbind-key -T copy-mode-vi [         ;   bind-key -T copy-mode-vi [ send-keys -X begin-selection
+unbind-key -T copy-mode-vi ]         ;   bind-key -T copy-mode-vi ] send-keys -X copy-selection
+
+###########################################################################
+# Mouse mode
+
+# Toggle mouse on/off
+bind m set -g mouse on  \; display 'Mouse: ON'
+bind M set -g mouse off \; display 'Mouse: OFF'
+
+###########################################################################
+# Colours (Solarized dark)
+
+# default statusbar colors - per-host mapping in ~/.config/tmux/host-colors.conf
+run-shell "tmux set-option -g status-style \"$(~/bin/tmux-host-color)\""
+
+# window background styles - will be overridden by tmux-peacock-sync when in git repos
+set-option -g window-style bg=default
+set-option -g window-active-style bg=default
+
+# pane number display
+set-option -g display-panes-active-colour colour20 #blue
+set-option -g display-panes-colour colour196 #orange
+
+# clock
+set-window-option -g clock-mode-colour colour40 #green
+
+# Chrome-like tab labels expose pane count, zoom, and attention at a glance.
+set-option -g window-status-format " #I:#W#{?#{>:#{window_panes},1}, ·#{window_panes},}#{?#{window_zoomed_flag}, ⤢,}#{?#{window_bell_flag}, 🔔,#{?#{window_activity_flag}, +,}} "
+set-option -g window-status-current-format "#[bold] #I:#W#{?#{>:#{window_panes},1}, ·#{window_panes},}#{?#{window_zoomed_flag}, ⤢,}#{?#{window_bell_flag}, 🔔,#{?#{window_activity_flag}, +,}} #[default]"
+
+# Show the number of one-minute undo entries while any remain.
+set-option -g status-right "#{?#{>:#{@tmux_undo_close_count},0},↶ #{@tmux_undo_close_count}  ,}#H  %H:%M %d-%b-%y"
+
+# Show explicit agent pane titles when present; otherwise keep tmux-peacock's path title.
+# Precedence: @agent_title -> @codex_title -> @claude_title -> @rovo_title -> peacock path.
+# $HOME is expanded by the shell tmux uses to run the #() command, so this works on
+# both the macOS host and the Linux devcontainer. The {claude,codex,rovo}-tmux-title
+# hooks also set this same format at runtime - keep all four in sync.
+set -g pane-border-status top
+set -g pane-border-format " #[bold]#{pane_index}#[default] · #{?#{!=:#{@agent_title},},#{@agent_title},#{?#{!=:#{@codex_title},},#{@codex_title},#{?#{!=:#{@claude_title},},#{@claude_title},#{?#{!=:#{@rovo_title},},#{@rovo_title},#($HOME/.tmux/plugins/tmux-peacock/scripts/pane-title-colored.py '#{q:pane_current_path}')}}}} "
+
+bind -n WheelUpPane if-shell -F -t = "#{mouse_any_flag}" "send-keys -M" "if -Ft= '#{pane_in_mode}' 'send-keys -M' 'copy-mode -e'"
+
+###########################################################################
+# Plugins
+
+set -g @plugin 'tmux-plugins/tpm'
+set -g @plugin 'tmux-plugins/tmux-sensible'
+
+# Note: tmux-window-name disabled - it overwrites manual renames
+# set -g @plugin 'ofirgall/tmux-window-name'
+set -g @plugin 'tmux-plugins/tmux-yank'
+set -g @plugin 'sainnhe/tmux-fzf'
+set -g @plugin 'tmux-plugins/tmux-copycat'
+set -g @plugin 'tmux-plugins/tmux-resurrect'
+set -g @plugin 'tmux-plugins/tmux-continuum'
+set -g @plugin 'marcodejongh/tmux-peacock'
+
+# Resurrect and Continuum settings - optimized for performance
+#set -g @continuum-restore 'on'  # Auto restore sessions on tmux start
+set -g @continuum-save-interval '60'  # Save every 60 minutes (reduced frequency)
+set -g @resurrect-capture-pane-contents 'off'  # Disable to improve performance
+set -g @resurrect-strategy-vim 'session'  # Restore vim sessions
+set -g @resurrect-strategy-nvim 'session'  # Restore neovim sessions
+
+# Enable automatic window renaming (tmux built-in)
+# This respects manual renames - once you rename with Prefix+, it stays
+set -g automatic-rename on
+
+# Original tmux-fzf key (requires prefix)
+TMUX_FZF_LAUNCH_KEY="C-f"
+
+# Ctrl+P keeps the advanced category-based tmux-fzf menu. Ctrl+Alt+P is a
+# terminal-independent fallback for the flat Command/Super+Shift+P palette.
+bind -n C-p run-shell -b "$HOME/bin/tmux-command-palette run tmux-fzf #{client_name}"
+bind -n C-M-p run-shell -b "$HOME/bin/tmux-command-palette run palette-open #{client_name}"
+
+# Track pane recency for the custom switcher. Fixed indices keep reloads idempotent.
+set-hook -g after-select-pane[90] 'run-shell -b "$HOME/bin/tmux-pane-switcher --touch #{pane_id}"'
+set-hook -g after-select-window[90] 'run-shell -b "$HOME/bin/tmux-pane-switcher --touch #{pane_id}"'
+set-hook -g client-session-changed[90] 'run-shell -b "$HOME/bin/tmux-pane-switcher --touch #{pane_id}"'
+set-hook -g after-new-window[90] 'run-shell -b "$HOME/bin/tmux-pane-switcher --touch #{pane_id}"'
+set-hook -g after-split-window[90] 'run-shell -b "$HOME/bin/tmux-pane-switcher --touch #{pane_id}"'
+set-hook -g client-attached[90] 'run-shell -b "$HOME/bin/tmux-pane-switcher --touch #{pane_id}"'
+set-hook -g client-attached[91] 'run-shell -b "$HOME/bin/tmux-command-palette run ui-refresh #{client_name}"'
+
+# Alt+W: fuzzy pane picker across all sessions/windows.
+# Attention panes stay on top; panes within each group are sorted by recency.
+bind -n M-w run-shell -b "$HOME/bin/tmux-command-palette run quick-open-panes #{client_name}"
+
+# Prefix+t: same picker, but limited to live agent panes (claude/codex/rovo) and
+# with a live preview of the selected pane's recent output.
+bind t run-shell -b "$HOME/bin/tmux-command-palette run quick-open-agents #{client_name}"
+
+# Alt+a: jump straight to the first window with a bell or activity flag set
+# ("a" = attention). No-op when nothing needs attention.
+bind -n M-a run-shell "$HOME/bin/tmux-command-palette run attention-next #{client_name}"
+
+# Initialize TPM synchronously, then override tmux-peacock's pane title with
+# the shared indexed format so pane numbers remain visible without Ctrl+Q.
+run '~/.tmux/plugins/tpm/tpm'
+run-shell "$HOME/bin/tmux-command-palette run ui-refresh"

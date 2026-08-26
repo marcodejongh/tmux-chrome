@@ -15,133 +15,18 @@ key = "W"
 mods = "Alt"
 chars = "\u001bw"
 
-# Route macOS Chrome/VSCode-style shortcuts through tmux User0..User24.
-# These private sequences must stay in sync with dot_tmux.conf.
+{{ end -}}
+# Route Chrome/VSCode-style shortcuts through tmux User keys. The key names,
+# escape codes, actions, and platform modifiers all come from
+# .chezmoidata/tmux-keys.yaml.
+{{ range .tmuxChromeKeys -}}
 [[keyboard.bindings]]
-key = "T"
-mods = "Command"
-chars = "\u001b[5;30000~"
+key = {{ .key | quote }}
+mods = {{ if eq $.chezmoi.os "darwin" }}{{ .macMods | quote }}{{ else }}{{ .linuxMods | quote }}{{ end }}
+chars = "\u001b[5;{{ .code }}~"
 
-[[keyboard.bindings]]
-key = "W"
-mods = "Command"
-chars = "\u001b[5;30001~"
-
-[[keyboard.bindings]]
-key = "T"
-mods = "Command|Shift"
-chars = "\u001b[5;30002~"
-
-[[keyboard.bindings]]
-key = "A"
-mods = "Command|Shift"
-chars = "\u001b[5;30003~"
-
-[[keyboard.bindings]]
-key = "1"
-mods = "Command"
-chars = "\u001b[5;30004~"
-
-[[keyboard.bindings]]
-key = "2"
-mods = "Command"
-chars = "\u001b[5;30005~"
-
-[[keyboard.bindings]]
-key = "3"
-mods = "Command"
-chars = "\u001b[5;30006~"
-
-[[keyboard.bindings]]
-key = "4"
-mods = "Command"
-chars = "\u001b[5;30007~"
-
-[[keyboard.bindings]]
-key = "5"
-mods = "Command"
-chars = "\u001b[5;30008~"
-
-[[keyboard.bindings]]
-key = "6"
-mods = "Command"
-chars = "\u001b[5;30009~"
-
-[[keyboard.bindings]]
-key = "7"
-mods = "Command"
-chars = "\u001b[5;30010~"
-
-[[keyboard.bindings]]
-key = "8"
-mods = "Command"
-chars = "\u001b[5;30011~"
-
-[[keyboard.bindings]]
-key = "9"
-mods = "Command"
-chars = "\u001b[5;30012~"
-
-[[keyboard.bindings]]
-key = "["
-mods = "Command|Shift"
-chars = "\u001b[5;30013~"
-
-[[keyboard.bindings]]
-key = "]"
-mods = "Command|Shift"
-chars = "\u001b[5;30014~"
-
-[[keyboard.bindings]]
-key = "Tab"
-mods = "Control"
-chars = "\u001b[5;30015~"
-
-[[keyboard.bindings]]
-key = "Tab"
-mods = "Control|Shift"
-chars = "\u001b[5;30016~"
-
-[[keyboard.bindings]]
-key = "P"
-mods = "Command"
-chars = "\u001b[5;30017~"
-
-[[keyboard.bindings]]
-key = "P"
-mods = "Command|Shift"
-chars = "\u001b[5;30018~"
-
-[[keyboard.bindings]]
-key = "\\"
-mods = "Command"
-chars = "\u001b[5;30019~"
-
-[[keyboard.bindings]]
-key = "ArrowLeft"
-mods = "Command|Option"
-chars = "\u001b[5;30020~"
-
-[[keyboard.bindings]]
-key = "ArrowRight"
-mods = "Command|Option"
-chars = "\u001b[5;30021~"
-
-[[keyboard.bindings]]
-key = "ArrowUp"
-mods = "Command|Option"
-chars = "\u001b[5;30022~"
-
-[[keyboard.bindings]]
-key = "ArrowDown"
-mods = "Command|Option"
-chars = "\u001b[5;30023~"
-
-[[keyboard.bindings]]
-key = "W"
-mods = "Command|Shift"
-chars = "\u001b[5;30024~"
-{{ else -}}
+{{ end -}}
+{{ if ne .chezmoi.os "darwin" -}}
 # GitHub PR refs: "#1234" (focused pane's repo) or "owner/repo#1234"
 [[hints.enabled]]
 regex = '(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+'

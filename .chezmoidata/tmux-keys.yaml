@@ -1,0 +1,209 @@
+tmuxChromeKeys:
+  - user: 0
+    code: 30000
+    key: T
+    macMods: Command
+    linuxMods: Super
+    action: window-new
+    background: false
+    description: Primary+T — new tab/window
+  - user: 1
+    code: 30001
+    key: W
+    macMods: Command
+    linuxMods: Super
+    action: pane-close
+    background: false
+    description: Primary+W — close pane (or its tab when it is the last pane)
+  - user: 2
+    code: 30002
+    key: T
+    macMods: Command|Shift
+    linuxMods: Super|Shift
+    action: restore-closed
+    background: false
+    description: Primary+Shift+T — reopen most recently closed item
+  - user: 3
+    code: 30003
+    key: A
+    macMods: Command|Shift
+    linuxMods: Super|Shift
+    action: quick-open-agents
+    background: true
+    description: Primary+Shift+A — agent pane picker
+  - user: 4
+    code: 30004
+    key: "1"
+    macMods: Command
+    linuxMods: Super
+    action: window-select-index:1
+    background: false
+    description: Primary+1 — select window 1
+  - user: 5
+    code: 30005
+    key: "2"
+    macMods: Command
+    linuxMods: Super
+    action: window-select-index:2
+    background: false
+    description: Primary+2 — select window 2
+  - user: 6
+    code: 30006
+    key: "3"
+    macMods: Command
+    linuxMods: Super
+    action: window-select-index:3
+    background: false
+    description: Primary+3 — select window 3
+  - user: 7
+    code: 30007
+    key: "4"
+    macMods: Command
+    linuxMods: Super
+    action: window-select-index:4
+    background: false
+    description: Primary+4 — select window 4
+  - user: 8
+    code: 30008
+    key: "5"
+    macMods: Command
+    linuxMods: Super
+    action: window-select-index:5
+    background: false
+    description: Primary+5 — select window 5
+  - user: 9
+    code: 30009
+    key: "6"
+    macMods: Command
+    linuxMods: Super
+    action: window-select-index:6
+    background: false
+    description: Primary+6 — select window 6
+  - user: 10
+    code: 30010
+    key: "7"
+    macMods: Command
+    linuxMods: Super
+    action: window-select-index:7
+    background: false
+    description: Primary+7 — select window 7
+  - user: 11
+    code: 30011
+    key: "8"
+    macMods: Command
+    linuxMods: Super
+    action: window-select-index:8
+    background: false
+    description: Primary+8 — select window 8
+  - user: 12
+    code: 30012
+    key: "9"
+    macMods: Command
+    linuxMods: Super
+    action: window-select-last
+    background: false
+    description: Primary+9 — select last window
+  - user: 13
+    code: 30013
+    key: "["
+    macMods: Command|Shift
+    linuxMods: Super|Shift
+    action: window-previous
+    background: false
+    description: Primary+Shift+[ — previous window
+  - user: 14
+    code: 30014
+    key: "]"
+    macMods: Command|Shift
+    linuxMods: Super|Shift
+    action: window-next
+    background: false
+    description: Primary+Shift+] — next window
+  - user: 15
+    code: 30015
+    key: Tab
+    macMods: Control
+    linuxMods: Control
+    action: window-next
+    background: false
+    description: Control+Tab — next window
+  - user: 16
+    code: 30016
+    key: Tab
+    macMods: Control|Shift
+    linuxMods: Control|Shift
+    action: window-previous
+    background: false
+    description: Control+Shift+Tab — previous window
+  - user: 17
+    code: 30017
+    key: P
+    macMods: Command
+    linuxMods: Super
+    action: quick-open-panes
+    background: true
+    description: Primary+P — all-pane picker
+  - user: 18
+    code: 30018
+    key: P
+    macMods: Command|Shift
+    linuxMods: Super|Shift
+    action: palette-open
+    background: true
+    description: Primary+Shift+P — command palette
+  - user: 19
+    code: 30019
+    key: "\\"
+    macMods: Command
+    linuxMods: Super
+    action: pane-split-right
+    background: false
+    description: Primary+Backslash — split pane right
+  - user: 20
+    code: 30020
+    key: ArrowLeft
+    macMods: Command|Option
+    linuxMods: Super|Alt
+    action: pane-focus-left
+    background: false
+    description: Primary+Alt+Left — focus pane left
+  - user: 21
+    code: 30021
+    key: ArrowRight
+    macMods: Command|Option
+    linuxMods: Super|Alt
+    action: pane-focus-right
+    background: false
+    description: Primary+Alt+Right — focus pane right
+  - user: 22
+    code: 30022
+    key: ArrowUp
+    macMods: Command|Option
+    linuxMods: Super|Alt
+    action: pane-focus-up
+    background: false
+    description: Primary+Alt+Up — focus pane up
+  - user: 23
+    code: 30023
+    key: ArrowDown
+    macMods: Command|Option
+    linuxMods: Super|Alt
+    action: pane-focus-down
+    background: false
+    description: Primary+Alt+Down — focus pane down
+  - user: 24
+    code: 30024
+    key: W
+    macMods: Command|Shift
+    linuxMods: Super|Shift
+    action: window-close
+    background: false
+    description: Primary+Shift+W — close entire tab/window
+  - user: 25
+    code: 30025
+    key: "\\"
+    macMods: Command|Option
+    linuxMods: Super|Alt
+    action: pane-last
+    background: false
+    description: Primary+Alt+Backslash — last used pane

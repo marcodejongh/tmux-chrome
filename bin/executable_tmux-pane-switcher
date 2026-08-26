@@ -38,6 +38,7 @@ touch_pane() {
 
 agents_only=0
 do_preview=0
+client=''
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --touch)
@@ -50,12 +51,28 @@ while [[ $# -gt 0 ]]; do
     --preview)
       do_preview=1
       ;;
+    --client)
+      [[ $# -ge 2 ]] || {
+        printf 'tmux-pane-switcher: --client requires a client name\n' >&2
+        exit 2
+      }
+      client="$2"
+      shift
+      ;;
   esac
   shift
 done
 
+if [[ -z "$client" ]]; then
+  client="$("$tmux_bin" display-message -p '#{client_name}' 2>/dev/null || true)"
+fi
+
 if ! command -v fzf >/dev/null 2>&1; then
-  "$tmux_bin" display-message "fzf not found"
+  if [[ -n "$client" ]]; then
+    "$tmux_bin" display-message -c "$client" 'fzf not found; install it with your system package manager' 2>/dev/null || true
+  else
+    "$tmux_bin" display-message 'fzf not found; install it with your system package manager'
+  fi
   exit 1
 fi
 
@@ -65,10 +82,10 @@ panes_file="$(mktemp "${TMPDIR:-/tmp}/tmux-pane-switcher-panes.XXXXXX")"
 worktree_cache_file="$(mktemp "${TMPDIR:-/tmp}/tmux-pane-switcher-worktrees.XXXXXX")"
 tmp_files+=("$panes_file" "$worktree_cache_file")
 
-current_pane="$("$tmux_bin" display-message -p '#{pane_id}' 2>/dev/null || true)"
-menu_width="$("$tmux_bin" display-message -p '#{client_width}' 2>/dev/null || true)"
-if [[ ! "$menu_width" =~ ^[0-9]+$ ]]; then
-  menu_width=120
+if [[ -n "$client" ]]; then
+  current_pane="$("$tmux_bin" display-message -p -c "$client" '#{pane_id}' 2>/dev/null || true)"
+else
+  current_pane="$("$tmux_bin" display-message -p '#{pane_id}' 2>/dev/null || true)"
 fi
 
 "$tmux_bin" list-panes -aF '#{session_name}	#{window_index}	#{pane_index}	#{window_bell_flag}	#{window_activity_flag}	#{window_name}	#{pane_current_command}	#{pane_current_path}	#{@agent_title}	#{pane_title}	#{pane_id}	#{@pane_switcher_last_used}' >"$panes_file"
@@ -83,7 +100,7 @@ if [[ "$agents_only" == "1" ]]; then
   fzf_prompt='agent> '
 fi
 
-# --preview: show the selected pane's recent output. Target is field 7 (session:window.pane).
+# --preview: show the selected pane's recent output. Field 7 is the stable pane ID.
 fzf_preview=()
 if [[ "$do_preview" == "1" ]]; then
   fzf_preview=(
@@ -93,11 +110,8 @@ if [[ "$do_preview" == "1" ]]; then
 fi
 
 selection="$(
-  awk -F '\t' -v current_pane="$current_pane" -v menu_width="$menu_width" -v worktree_cache_file="$worktree_cache_file" -v agents_only="$agents_only" -v stash_session="$stash_session" '
+  awk -F '\t' -v current_pane="$current_pane" -v worktree_cache_file="$worktree_cache_file" -v agents_only="$agents_only" -v stash_session="$stash_session" '
       BEGIN {
-        title_width = 56
-        context_width = 28
-
         while ((getline line < worktree_cache_file) > 0) {
           split(line, parts, "\t")
           if (parts[1] == "" || parts[2] == "") {
@@ -119,20 +133,6 @@ selection="$(
         return value
       }
 
-      function shorten(value, max) {
-        value = clean(value)
-        if (max <= 0) {
-          return ""
-        }
-        if (max <= 3 && length(value) > max) {
-          return substr(value, 1, max)
-        }
-        if (length(value) <= max) {
-          return value
-        }
-        return substr(value, 1, max - 3) "..."
-      }
-
       function root_matches(cwd, root) {
         return cwd == root || index(cwd, root "/") == 1
       }
@@ -147,11 +147,6 @@ selection="$(
           }
         }
         return best
-      }
-
-      function pad(value, width) {
-        value = shorten(value, width)
-        return sprintf("%-" width "s", value)
       }
 
       function basename(path, parts, n) {
@@ -236,16 +231,13 @@ selection="$(
           marker = "[ ]"
         }
 
-        detail_width = menu_width - length(marker) - 2 - title_width - 3 - context_width - 3 - 3 - length(target)
-        if (detail_width < 0) {
-          detail_width = 0
-        } else if (detail_width > 80) {
-          detail_width = 80
+        row = marker "  " title "  |  " pane_context
+        if (pr_text != "") {
+          row = row "  |  " pr_text
         }
+        row = row "  |  " target
 
-        row = marker "  " pad(title, title_width) " | " pad(pane_context, context_width) " | " pad(pr_text, detail_width) " | " target
-
-        print current_rank "\t" priority "\t" last_used "\t" session "\t" window_index "\t" pane_index "\t" target "\t" row
+        print current_rank "\t" priority "\t" last_used "\t" session "\t" window_index "\t" pane_index "\t" pane_id "\t" row
       }
     ' "$panes_file" |
     sort -t $'\t' -k1,1n -k2,2n -k3,3nr -k4,4 -k5,5n -k6,6n |
@@ -256,7 +248,7 @@ selection="$(
       --cycle \
       --prompt="$fzf_prompt" \
       "${fzf_preview[@]+"${fzf_preview[@]}"}" \
-      --header=$'Enter: switch  Esc: cancel  attention first, newest within each group\nstate  title                                                    | branch/worktree              | pull request | target'
+      --header=$'Enter: switch  Esc: cancel  attention first, newest within each group\nstate  title  |  branch/worktree  |  pull request  |  target'
 )"
 
 if [[ -z "${selection:-}" ]]; then
@@ -266,5 +258,8 @@ fi
 target="$(awk -F '\t' '{print $7}' <<<"$selection")"
 
 if [[ -n "$target" ]]; then
+  if [[ -n "$client" ]]; then
+    exec "$tmux_bin" switch-client -c "$client" -t "$target"
+  fi
   exec "$tmux_bin" switch-client -t "$target"
 fi
