@@ -3,11 +3,14 @@ set -euo pipefail
 
 cache_dir="${TMUX_PR_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/tmux-pane-switcher/worktrees}"
 cache_ttl="${TMUX_PR_CACHE_TTL:-300}"
-lock_dir=""
+query_timeout="${TMUX_PR_CACHE_QUERY_TIMEOUT:-10}"
+refresh_jobs="${TMUX_PR_CACHE_REFRESH_JOBS:-8}"
+lock_ttl="${TMUX_PR_CACHE_LOCK_TTL:-30}"
 
-if [[ ! "$cache_ttl" =~ ^[0-9]+$ ]]; then
-  cache_ttl=300
-fi
+[[ "$cache_ttl" =~ ^[0-9]+$ ]] || cache_ttl=300
+[[ "$query_timeout" =~ ^[1-9][0-9]*$ ]] || query_timeout=10
+[[ "$refresh_jobs" =~ ^[1-9][0-9]*$ ]] || refresh_jobs=8
+[[ "$lock_ttl" =~ ^[1-9][0-9]*$ ]] || lock_ttl=30
 
 hash_text() {
   if command -v shasum >/dev/null 2>&1; then
@@ -19,7 +22,7 @@ hash_text() {
   fi
 }
 
-normalize_pr_text() {
+normalize_field() {
   tr '\r\n\t' '   ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//'
 }
 
@@ -27,8 +30,8 @@ cache_file_for_root() {
   local root="$1"
   local key
 
-  key="$(printf "%s" "$root" | hash_text)"
-  printf "%s/%s\n" "$cache_dir" "$key"
+  key="$(printf '%s' "$root" | hash_text)"
+  printf '%s/%s\n' "$cache_dir" "$key"
 }
 
 cache_field() {
@@ -41,10 +44,24 @@ cache_field() {
       found = 1
       exit
     }
-    END {
-      exit found ? 0 : 1
-    }
+    END { exit found ? 0 : 1 }
   ' "$cache_file"
+}
+
+file_mtime() {
+  local path="$1"
+
+  stat -f '%m' "$path" 2>/dev/null || stat -c '%Y' "$path" 2>/dev/null || return 1
+}
+
+age_seconds() {
+  local path="$1"
+  local modified now
+
+  modified="$(file_mtime "$path")" || return 1
+  now="$(date +%s)"
+  [[ "$modified" =~ ^[0-9]+$ && "$now" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$((now - modified))"
 }
 
 resolve_worktree() {
@@ -58,19 +75,20 @@ resolve_worktree() {
   branch="$(git -C "$cwd" symbolic-ref --quiet --short HEAD 2>/dev/null)" || return 1
   [[ -n "$root" && -n "$branch" ]] || return 1
 
-  printf "%s\t%s\n" "$root" "$branch"
+  printf '%s\t%s\n' "$root" "$branch"
 }
 
 cache_is_fresh_for_branch() {
   local cache_file="$1"
   local branch="$2"
-  local cached_at cached_branch now
+  local cached_at cached_branch version now
 
   [[ "$cache_ttl" -gt 0 && -r "$cache_file" ]] || return 1
 
+  version="$(cache_field version "$cache_file" 2>/dev/null || true)"
+  [[ "$version" == "2" ]] || return 1
   cached_branch="$(cache_field branch "$cache_file" 2>/dev/null || true)"
   [[ "$cached_branch" == "$branch" ]] || return 1
-
   cached_at="$(cache_field updated_at "$cache_file" 2>/dev/null || true)"
   [[ "$cached_at" =~ ^[0-9]+$ ]] || return 1
 
@@ -79,137 +97,289 @@ cache_is_fresh_for_branch() {
   ((now - cached_at <= cache_ttl))
 }
 
-query_pr_text() {
+run_with_timeout() {
+  local seconds="$1"
+  shift
+
+  if command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$seconds" "$@"
+  elif command -v timeout >/dev/null 2>&1; then
+    timeout "$seconds" "$@"
+  elif command -v perl >/dev/null 2>&1; then
+    perl -e 'alarm shift; exec @ARGV or exit 127' "$seconds" "$@"
+  else
+    "$@"
+  fi
+}
+
+# Print number<TAB>state<TAB>title<TAB>url. An empty successful result means
+# this branch has no PR. An error returns non-zero and must never poison cache.
+query_pr_record() {
   local root="$1"
   local branch="$2"
 
-  command -v gh >/dev/null 2>&1 || return 0
-
-  cd "$root" 2>/dev/null && \
-    GH_PROMPT_DISABLED=1 gh pr list \
+  command -v gh >/dev/null 2>&1 || return 127
+  (
+    cd "$root"
+    GH_PROMPT_DISABLED=1 run_with_timeout "$query_timeout" gh pr list \
       --head "$branch" \
-      --state open \
-      --json number,title \
-      --limit 1 \
-      --jq 'if length == 0 then "" else "#\(.[0].number) \(.[0].title)" end' \
-      2>/dev/null | normalize_pr_text || true
+      --state all \
+      --json number,title,state,url,updatedAt \
+      --limit 20 \
+      --jq 'sort_by(.updatedAt) | reverse | ((map(select(.state == "OPEN")) | first) // first // {}) | [.number // "", .state // "", .title // "", .url // ""] | @tsv' \
+      2>/dev/null
+  )
 }
 
 write_cache() {
   local cache_file="$1"
   local root="$2"
   local branch="$3"
-  local pr_text="$4"
+  local number="$4"
+  local state="$5"
+  local title="$6"
+  local url="$7"
   local tmp_file
 
   mkdir -p "$cache_dir"
   tmp_file="$cache_file.tmp.$$"
+  {
+    printf 'version\t2\n'
+    printf 'updated_at\t%s\n' "$(date +%s)"
+    printf 'root\t%s\n' "$root"
+    printf 'branch\t%s\n' "$branch"
+    printf 'pr_number\t%s\n' "$number"
+    printf 'pr_state\t%s\n' "$state"
+    printf 'pr_title\t%s\n' "$title"
+    printf 'pr_url\t%s\n' "$url"
+  } >"$tmp_file"
+  mv "$tmp_file" "$cache_file"
+  rm -f "$cache_file.error"
+}
+
+write_error() {
+  local cache_file="$1"
+  local branch="$2"
+  local status="$3"
+  local tmp_file="$cache_file.error.tmp.$$"
 
   {
-    printf "updated_at\t%s\n" "$(date +%s)"
-    printf "root\t%s\n" "$root"
-    printf "branch\t%s\n" "$branch"
-    printf "pr\t%s\n" "$pr_text"
+    printf 'updated_at\t%s\n' "$(date +%s)"
+    printf 'branch\t%s\n' "$branch"
+    printf 'status\t%s\n' "$status"
   } >"$tmp_file"
+  mv "$tmp_file" "$cache_file.error"
+}
 
-  mv "$tmp_file" "$cache_file"
+acquire_lock() {
+  local lock="$1"
+  local age
+
+  if mkdir "$lock" 2>/dev/null; then
+    return 0
+  fi
+  age="$(age_seconds "$lock" 2>/dev/null || true)"
+  if [[ "$age" =~ ^[0-9]+$ ]] && ((age > lock_ttl)); then
+    rmdir "$lock" 2>/dev/null || return 1
+    mkdir "$lock" 2>/dev/null
+    return
+  fi
+  return 1
 }
 
 refresh_path() {
-  local cwd="$1"
-  local root branch info cache_file pr_text
+  local force=0 cwd='' info root branch cache_file lock record status
+  local number='' state='' title='' url=''
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --force) force=1 ;;
+      *) cwd="$1" ;;
+    esac
+    shift
+  done
 
   info="$(resolve_worktree "$cwd")" || return 0
   IFS=$'\t' read -r root branch <<<"$info"
-
   mkdir -p "$cache_dir"
   cache_file="$(cache_file_for_root "$root")"
-  cache_is_fresh_for_branch "$cache_file" "$branch" && return 0
+  if [[ "$force" == "0" ]] && cache_is_fresh_for_branch "$cache_file" "$branch"; then
+    return 0
+  fi
 
-  lock_dir="$cache_file.lock"
-  mkdir "$lock_dir" 2>/dev/null || return 0
-  trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
+  lock="$cache_file.lock"
+  acquire_lock "$lock" || return 0
+  if [[ "$force" == "0" ]] && cache_is_fresh_for_branch "$cache_file" "$branch"; then
+    rmdir "$lock" 2>/dev/null || true
+    return 0
+  fi
 
-  cache_is_fresh_for_branch "$cache_file" "$branch" && return 0
-  pr_text="$(query_pr_text "$root" "$branch")"
-  write_cache "$cache_file" "$root" "$branch" "$pr_text"
+  set +e
+  record="$(query_pr_record "$root" "$branch")"
+  status=$?
+  set -e
+  if [[ "$status" -ne 0 ]]; then
+    write_error "$cache_file" "$branch" "$status"
+    rmdir "$lock" 2>/dev/null || true
+    return 0
+  fi
+
+  IFS=$'\t' read -r number state title url <<<"$record"
+  number="$(printf '%s' "$number" | normalize_field)"
+  state="$(printf '%s' "$state" | normalize_field | tr '[:lower:]' '[:upper:]')"
+  title="$(printf '%s' "$title" | normalize_field)"
+  url="$(printf '%s' "$url" | normalize_field)"
+  write_cache "$cache_file" "$root" "$branch" "$number" "$state" "$title" "$url"
+  rmdir "$lock" 2>/dev/null || true
 }
 
-spawn_refresh_path() {
-  local cwd="$1"
+unique_paths_file() {
+  local source_file="$1"
+  awk 'NF && !seen[$0]++' "$source_file"
+}
 
-  if command -v nohup >/dev/null 2>&1; then
-    (nohup "$0" refresh-path "$cwd" </dev/null >/dev/null 2>&1 &)
+refresh_paths_file() {
+  local source_file="$1"
+  local force="${2:-0}"
+  local unique_file
+
+  unique_file="$(mktemp "${TMPDIR:-/tmp}/tmux-pr-cache-paths.XXXXXX")"
+  unique_paths_file "$source_file" >"$unique_file"
+  if [[ "$force" == "1" ]]; then
+    tr '\n' '\0' <"$unique_file" | xargs -0 -n 1 -P "$refresh_jobs" "$0" refresh-path --force
   else
-    ("$0" refresh-path "$cwd" </dev/null >/dev/null 2>&1 &)
+    tr '\n' '\0' <"$unique_file" | xargs -0 -n 1 -P "$refresh_jobs" "$0" refresh-path
   fi
+  rm -f "$unique_file"
+}
+
+emit_snapshot() {
+  local source_file="$1"
+  local cwd info root branch cache_file version cached_branch freshness
+  local number state title url updated_at now error_branch error_at
+
+  now="$(date +%s)"
+  while IFS= read -r cwd; do
+    [[ -n "$cwd" ]] || continue
+    info="$(resolve_worktree "$cwd" 2>/dev/null || true)"
+    if [[ -z "$info" ]]; then
+      printf '%s\t\t\t\t\t\t\tnongit\n' "$cwd"
+      continue
+    fi
+
+    IFS=$'\t' read -r root branch <<<"$info"
+    cache_file="$(cache_file_for_root "$root")"
+    version="$(cache_field version "$cache_file" 2>/dev/null || true)"
+    cached_branch="$(cache_field branch "$cache_file" 2>/dev/null || true)"
+    number=''; state=''; title=''; url=''; updated_at=''
+    freshness='missing'
+
+    if [[ -r "$cache_file" && "$cached_branch" == "$branch" ]]; then
+      if [[ "$version" == "2" ]]; then
+        number="$(cache_field pr_number "$cache_file" 2>/dev/null || true)"
+        state="$(cache_field pr_state "$cache_file" 2>/dev/null || true)"
+        title="$(cache_field pr_title "$cache_file" 2>/dev/null || true)"
+        url="$(cache_field pr_url "$cache_file" 2>/dev/null || true)"
+        updated_at="$(cache_field updated_at "$cache_file" 2>/dev/null || true)"
+        freshness='stale'
+        if [[ "$updated_at" =~ ^[0-9]+$ ]] && ((now - updated_at <= cache_ttl)); then
+          freshness='fresh'
+        fi
+      else
+        freshness='stale'
+      fi
+    fi
+
+    if [[ -r "$cache_file.error" ]]; then
+      error_branch="$(cache_field branch "$cache_file.error" 2>/dev/null || true)"
+      error_at="$(cache_field updated_at "$cache_file.error" 2>/dev/null || true)"
+      if [[ "$error_branch" == "$branch" && "$error_at" =~ ^[0-9]+$ ]]; then
+        if [[ ! "$updated_at" =~ ^[0-9]+$ ]] || ((error_at >= updated_at)); then
+          freshness='error'
+        fi
+      fi
+    fi
+
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$cwd" "$root" "$branch" "$number" "$state" "$title" "$url" "$freshness"
+  done < <(unique_paths_file "$source_file")
+}
+
+snapshot_paths() {
+  local refresh=0 force=0 source_file=''
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --refresh) refresh=1 ;;
+      --force) refresh=1; force=1 ;;
+      *) source_file="$1" ;;
+    esac
+    shift
+  done
+  [[ -r "$source_file" ]] || return 0
+  if [[ "$refresh" == "1" ]]; then
+    refresh_paths_file "$source_file" "$force"
+  fi
+  emit_snapshot "$source_file"
 }
 
 warm_tmux() {
   local tmux_bin="${TMUX_BIN:-tmux}"
+  local paths_file
 
   command -v "$tmux_bin" >/dev/null 2>&1 || return 0
-  "$tmux_bin" list-panes -aF '#{pane_current_path}' 2>/dev/null |
-    awk 'NF && !seen[$0]++' |
-    while IFS= read -r cwd; do
-      spawn_refresh_path "$cwd"
-    done
-}
-
-# Emit root<TAB>branch<TAB>pr for every cache entry, in a single awk pass over all
-# files. Reading each field with its own subshell costs three forks per entry,
-# which turns a few thousand stale entries into minutes of wall clock.
-scan_cache_files() {
-  find "$cache_dir" -maxdepth 1 -type f ! -name '*.tmp.*' -print0 2>/dev/null |
-    xargs -0 awk '
-      function flush() {
-        if (root != "" && branch != "") {
-          printf "%s\t%s\t%s\n", root, branch, pr
-        }
-        root = ""; branch = ""; pr = ""
-      }
-      FNR == 1 { flush() }
-      $1 == "root"   { root   = substr($0, length($1) + 2) }
-      $1 == "branch" { branch = substr($0, length($1) + 2) }
-      $1 == "pr"     { pr     = substr($0, length($1) + 2) }
-      END { flush() }
-    ' 2>/dev/null
+  paths_file="$(mktemp "${TMPDIR:-/tmp}/tmux-pr-cache-tmux.XXXXXX")"
+  "$tmux_bin" list-panes -aF '#{pane_current_path}' 2>/dev/null >"$paths_file" || true
+  refresh_paths_file "$paths_file" 0
+  rm -f "$paths_file"
 }
 
 read_cache() {
-  local root branch pr_text
+  local cache_file root branch number state title legacy_pr pr
 
   [[ -d "$cache_dir" ]] || return 0
-
-  # Skip entries whose worktree is gone (throwaway agent worktrees under $TMPDIR
-  # churn constantly). `-d` is a shell builtin, so this stays fork-free.
-  while IFS=$'\t' read -r root branch pr_text; do
-    [[ -d "$root" ]] || continue
-    printf "%s\t%s\t%s\n" "$root" "$branch" "$pr_text"
-  done < <(scan_cache_files)
+  while IFS= read -r -d '' cache_file; do
+    root="$(cache_field root "$cache_file" 2>/dev/null || true)"
+    branch="$(cache_field branch "$cache_file" 2>/dev/null || true)"
+    [[ -n "$root" && -d "$root" && -n "$branch" ]] || continue
+    number="$(cache_field pr_number "$cache_file" 2>/dev/null || true)"
+    state="$(cache_field pr_state "$cache_file" 2>/dev/null || true)"
+    title="$(cache_field pr_title "$cache_file" 2>/dev/null || true)"
+    legacy_pr="$(cache_field pr "$cache_file" 2>/dev/null || true)"
+    if [[ -n "$number" ]]; then
+      pr="#$number${state:+ $state}${title:+ $title}"
+    else
+      pr="$legacy_pr"
+    fi
+    printf '%s\t%s\t%s\n' "$root" "$branch" "$pr"
+  done < <(find "$cache_dir" -maxdepth 1 -type f ! -name '*.*' -print0 2>/dev/null)
 }
 
-# Delete cache entries whose worktree no longer exists. Without this the cache
-# grows without bound and read-cache slows down linearly.
 prune_cache() {
-  local cache_file root removed=0
+  local prune_lock="$cache_dir/.prune.lock"
+  local cache_file root removed=0 age
 
   [[ -d "$cache_dir" ]] || return 0
-
-  # Single pruner at a time; concurrent runs would just fight over the same files.
-  lock_dir="$cache_dir/.prune.lock"
-  mkdir "$lock_dir" 2>/dev/null || return 0
-  trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
+  acquire_lock "$prune_lock" || return 0
 
   while IFS= read -r -d '' cache_file; do
     root="$(cache_field root "$cache_file" 2>/dev/null || true)"
     if [[ -z "$root" || ! -d "$root" ]]; then
-      rm -f "$cache_file"
+      rm -f "$cache_file" "$cache_file.error"
       removed=$((removed + 1))
     fi
-  done < <(find "$cache_dir" -maxdepth 1 -type f -print0 2>/dev/null)
+  done < <(find "$cache_dir" -maxdepth 1 -type f ! -name '*.*' -print0 2>/dev/null)
 
-  printf "pruned %s stale entries\n" "$removed"
+  while IFS= read -r -d '' cache_file; do
+    age="$(age_seconds "$cache_file" 2>/dev/null || true)"
+    if [[ "$age" =~ ^[0-9]+$ ]] && ((age > lock_ttl)); then
+      rmdir "$cache_file" 2>/dev/null || true
+    fi
+  done < <(find "$cache_dir" -maxdepth 1 -type d -name '*.lock' ! -name '.prune.lock' -print0 2>/dev/null)
+  find "$cache_dir" -maxdepth 1 -type f -name '*.tmp.*' -delete 2>/dev/null || true
+
+  rmdir "$prune_lock" 2>/dev/null || true
+  printf 'pruned %s stale entries\n' "$removed"
 }
 
 usage() {
@@ -217,16 +387,27 @@ usage() {
 usage: tmux-pr-cache <command> [args]
 
 commands:
-  refresh-path <cwd>  Refresh the cached branch and PR metadata for a path
-  warm-tmux           Refresh cache entries for all current tmux pane paths
-  read-cache          Print cached worktree rows as root<TAB>branch<TAB>pr
-  prune               Delete cache entries whose worktree no longer exists
+  snapshot [--refresh] [--force] <paths-file>
+      Print cwd, current local root/branch, PR fields, and cache freshness
+  refresh-path [--force] <cwd>
+      Refresh one worktree; failed GitHub calls preserve the last good value
+  warm-tmux
+      Refresh all current tmux pane worktrees concurrently
+  read-cache
+      Print legacy-compatible root<TAB>branch<TAB>PR rows
+  prune
+      Remove dead worktrees, abandoned temp files, and stale locks
 USAGE
 }
 
 case "${1:-}" in
+  snapshot)
+    shift
+    snapshot_paths "$@"
+    ;;
   refresh-path)
-    refresh_path "${2:-}"
+    shift
+    refresh_path "$@"
     ;;
   warm-tmux)
     warm_tmux
