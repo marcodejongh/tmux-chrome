@@ -1,19 +1,37 @@
 #!/usr/bin/env bash
 set -u
 
-if [[ -z "${TMUX:-}" || -z "${TMUX_PANE:-}" ]]; then
-  exit 0
-fi
-
 state="${1:-idle}"
 title_action="${2:-use-cache}"
 codex_home="${CODEX_HOME:-$HOME/.codex}"
 title_cache_dir="$codex_home/tmux-title-cache"
 title_model="${CODEX_TMUX_TITLE_MODEL:-gpt-5.3-codex-spark}"
 title_timeout="${CODEX_TMUX_TITLE_TIMEOUT:-45s}"
+hook_payload=''
+hook_session_id=''
+hook_cwd=''
+hook_prompt=''
+
+# Codex command hooks receive one JSON object on stdin. Manual invocations still
+# work: /dev/null and terminal stdin are intentionally treated as no payload.
+if [[ ! -t 0 ]]; then
+  hook_payload="$(cat 2>/dev/null || true)"
+fi
+if [[ -n "$hook_payload" ]] && command -v jq >/dev/null 2>&1; then
+  hook_session_id="$(printf '%s' "$hook_payload" | jq -r '.session_id // empty' 2>/dev/null || true)"
+  hook_cwd="$(printf '%s' "$hook_payload" | jq -r '.cwd // empty' 2>/dev/null || true)"
+  hook_prompt="$(printf '%s' "$hook_payload" | jq -r '.prompt // empty' 2>/dev/null || true)"
+fi
+
+if [[ -z "${TMUX:-}" || -z "${TMUX_PANE:-}" ]]; then
+  exit 0
+fi
+
+effective_cwd="${hook_cwd:-$PWD}"
+session_id="${hook_session_id:-${CODEX_THREAD_ID:-}}"
 
 sql_escape() {
-  printf "%s" "$1" | sed "s/'/''/g"
+  printf '%s' "$1" | sed "s/'/''/g"
 }
 
 normalize_title() {
@@ -32,36 +50,24 @@ brief_session_title() {
       split("a an and are as at be but by can could did do does for from has have if in into is it its let lets make need now of on or our please set sets should so that the their this to use using want we with would you your appropiate appropriate", stop_words)
       for (i in stop_words) stop[stop_words[i]] = 1
     }
-
     {
       gsub(/[^[:alnum:]#+.-]+/, " ")
       for (i = 1; i <= NF; i++) {
         word = $i
         gsub(/^[^[:alnum:]]+|[^[:alnum:]]+$/, "", word)
         lower = tolower(word)
-
         if (lower == "" || stop[lower]) continue
         if (length(lower) <= 2 && word !~ /^[A-Z0-9]{2,}$/) continue
-
         word = format_word(word)
         candidate = out == "" ? word : out " " word
-
-        if (word_count >= 2 && length(candidate) > max_len) break
         if (word_count > 0 && length(candidate) > max_len) break
-        if (word_count == 0 && length(candidate) > max_len) {
-          candidate = substr(candidate, 1, max_len)
-        }
-
+        if (word_count == 0 && length(candidate) > max_len) candidate = substr(candidate, 1, max_len)
         out = candidate
         word_count++
         if (word_count >= max_words) break
       }
     }
-
-    END {
-      print (out == "" ? "New Task" : out)
-    }
-
+    END { print (out == "" ? "New Task" : out) }
     function format_word(word, lower) {
       if (word ~ /^[A-Z0-9#+.-]+$/) return word
       lower = tolower(word)
@@ -72,85 +78,107 @@ brief_session_title() {
 
 workspace_window_title() {
   local cwd="$1"
-  local root
-  local base
+  local root='' base
 
   [[ -n "$cwd" ]] || cwd="$PWD"
-
   if command -v git >/dev/null 2>&1; then
     root="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || true)"
   fi
-
-  [[ -n "${root:-}" ]] || root="$cwd"
+  [[ -n "$root" ]] || root="$cwd"
   if [[ "${root%/}" == "${HOME%/}" ]]; then
-    printf "~\n"
+    printf '~\n'
     return
   fi
-
   base="$(basename "$root")"
-
-  if [[ "$base" == .* ]]; then
-    base="$(basename "$(dirname "$root")")"
-  fi
-
-  [[ -n "$base" && "$base" != "/" ]] || base="workspace"
-  printf "%s\n" "$base"
+  [[ "$base" != .* ]] || base="$(basename "$(dirname "$root")")"
+  [[ -n "$base" && "$base" != "/" ]] || base='workspace'
+  printf '%s\n' "$base"
 }
 
-apply_tmux_title() {
-  local state="$1"
-  local title_base="$2"
-  local title
-  local window_title
-  local window_target
-  local pane_border_format
+stored_session() {
+  tmux show-option -pqv -t "$TMUX_PANE" @agent_session_id 2>/dev/null || true
+}
 
-  case "$state" in
-    working)
-      title="codex [working]: $title_base"
-      ;;
-    attention)
-      title="🔔 codex: $title_base"
-      ;;
-    idle|*)
-      title="codex: $title_base"
-      ;;
+stored_kind() {
+  tmux show-option -pqv -t "$TMUX_PANE" @agent_kind 2>/dev/null || true
+}
+
+session_still_owns_pane() {
+  [[ -z "$session_id" ]] || [[ "$(stored_session)" == "$session_id" ]]
+}
+
+clear_tmux_title() {
+  local current_session current_kind
+
+  current_session="$(stored_session)"
+  current_kind="$(stored_kind)"
+  [[ "$current_kind" == 'codex' ]] || return 0
+  if [[ -n "$session_id" && "$current_session" != "$session_id" ]]; then
+    return 0
+  fi
+  tmux set-option -pu -t "$TMUX_PANE" @agent_title 2>/dev/null || true
+  tmux set-option -pu -t "$TMUX_PANE" @codex_title 2>/dev/null || true
+  tmux set-option -pu -t "$TMUX_PANE" @agent_kind 2>/dev/null || true
+  tmux set-option -pu -t "$TMUX_PANE" @agent_session_id 2>/dev/null || true
+  tmux select-pane -t "$TMUX_PANE" -T '' 2>/dev/null || true
+}
+
+if [[ "$state" == 'clear' ]]; then
+  clear_tmux_title
+  exit 0
+fi
+
+apply_tmux_title() {
+  local display_state="$1"
+  local title_base="$2"
+  local title window_title window_target pane_border_format
+
+  case "$display_state" in
+    working) title="codex [working]: $title_base" ;;
+    attention) title="🔔 codex: $title_base" ;;
+    *) title="codex: $title_base" ;;
   esac
 
   tmux select-pane -t "$TMUX_PANE" -T "$title" 2>/dev/null || true
   tmux set-option -p -t "$TMUX_PANE" @agent_title "$title" 2>/dev/null || true
   tmux set-option -p -t "$TMUX_PANE" @codex_title "$title" 2>/dev/null || true
+  tmux set-option -p -t "$TMUX_PANE" @agent_kind codex 2>/dev/null || true
+  if [[ -n "$session_id" ]]; then
+    tmux set-option -p -t "$TMUX_PANE" @agent_session_id "$session_id" 2>/dev/null || true
+  fi
 
   pane_border_format=" #[bold]#{pane_index}#[default] · #{?#{!=:#{@agent_title},},#{@agent_title},#{?#{!=:#{@codex_title},},#{@codex_title},#{?#{!=:#{@claude_title},},#{@claude_title},#{?#{!=:#{@rovo_title},},#{@rovo_title},#($HOME/.tmux/plugins/tmux-peacock/scripts/pane-title-colored.py '#{q:pane_current_path}')}}}} "
   tmux set-option -g pane-border-format "$pane_border_format" 2>/dev/null || true
 
   window_target="$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}:#{window_index}' 2>/dev/null || true)"
   if [[ -n "$window_target" ]]; then
-    window_title="$(workspace_window_title "$PWD")"
+    window_title="$(workspace_window_title "$effective_cwd")"
     tmux rename-window -t "$window_target" "$window_title" 2>/dev/null || true
   fi
 }
 
 codex_session_source() {
-  local db="$HOME/.codex/state_5.sqlite"
-  local thread_id_escaped
-  local cwd_escaped
+  local db="$codex_home/state_5.sqlite"
+  local escaped value
 
+  if [[ -n "$hook_prompt" ]]; then
+    printf '%s' "$hook_prompt" | normalize_title
+    return
+  fi
   [[ -r "$db" ]] || return 1
   command -v sqlite3 >/dev/null 2>&1 || return 1
 
-  if [[ -n "${CODEX_THREAD_ID:-}" ]]; then
-    thread_id_escaped="$(sql_escape "$CODEX_THREAD_ID")"
-    sqlite3 -noheader -batch "$db" \
-      "SELECT COALESCE(NULLIF(title, ''), NULLIF(first_user_message, '')) FROM threads WHERE id = '$thread_id_escaped' LIMIT 1;" \
-      2>/dev/null | normalize_title
-    return
+  if [[ -n "$session_id" ]]; then
+    escaped="$(sql_escape "$session_id")"
+    value="$(sqlite3 -noheader -batch "$db" "SELECT COALESCE(NULLIF(title, ''), NULLIF(first_user_message, '')) FROM threads WHERE id = '$escaped' LIMIT 1;" 2>/dev/null || true)"
+    if [[ -n "$value" ]]; then
+      printf '%s' "$value" | normalize_title
+      return
+    fi
   fi
 
-  cwd_escaped="$(sql_escape "$PWD")"
-  sqlite3 -noheader -batch "$db" \
-    "SELECT COALESCE(NULLIF(title, ''), NULLIF(first_user_message, '')) FROM threads WHERE cwd = '$cwd_escaped' ORDER BY COALESCE(updated_at_ms, updated_at * 1000) DESC LIMIT 1;" \
-    2>/dev/null | normalize_title
+  escaped="$(sql_escape "$effective_cwd")"
+  sqlite3 -noheader -batch "$db" "SELECT COALESCE(NULLIF(title, ''), NULLIF(first_user_message, '')) FROM threads WHERE cwd = '$escaped' ORDER BY COALESCE(updated_at_ms, updated_at * 1000) DESC LIMIT 1;" 2>/dev/null | normalize_title
 }
 
 generate_title_with_codex() {
@@ -158,17 +186,15 @@ generate_title_with_codex() {
   local output_file="$2"
   local tmp_file="$output_file.tmp.$$"
   local raw_file="$output_file.raw.$$"
-  local prompt
-  local generated
+  local prompt generated
 
   command -v codex >/dev/null 2>&1 || return 1
   command -v timeout >/dev/null 2>&1 || return 1
-
   prompt="$(printf '%s\n\n%s\n\nTask: "%s"\n\n%s\n' \
-    "Generate a concise tmux window title for this coding task." \
-    "Rules: 2-4 words, under 30 characters, normal spacing, no quotes, no punctuation, no markdown, no explanation." \
+    'Generate a concise tmux window title for this coding task.' \
+    'Rules: 2-4 words, under 30 characters, normal spacing, no quotes, no punctuation, no markdown, no explanation.' \
     "$source" \
-    "Respond with only the title.")"
+    'Respond with only the title.')"
 
   timeout "$title_timeout" codex exec \
     --ignore-user-config \
@@ -181,11 +207,10 @@ generate_title_with_codex() {
     </dev/null >/dev/null 2>&1 || return 1
 
   [[ -s "$raw_file" ]] || return 1
-  generated="$(normalize_title < "$raw_file" | brief_session_title)"
+  generated="$(normalize_title <"$raw_file" | brief_session_title)"
   rm -f "$raw_file"
-
   [[ -n "$generated" ]] || return 1
-  printf "%s\n" "$generated" > "$tmp_file"
+  printf '%s\n' "$generated" >"$tmp_file"
   mv "$tmp_file" "$output_file"
 }
 
@@ -195,34 +220,30 @@ ensure_generated_title() {
   local cache_file="$title_cache_dir/$cache_key.title"
   local lock_dir="$title_cache_dir/$cache_key.lock"
 
-  [[ "$title_action" == "generate" ]] || return 0
-  [[ -n "$source" ]] || return 0
-  [[ -s "$cache_file" ]] && return 0
-
+  [[ "$title_action" == 'generate' && -n "$source" && ! -s "$cache_file" ]] || return 0
   mkdir -p "$title_cache_dir" 2>/dev/null || return 0
-  if [[ -d "$lock_dir" && ! -s "$cache_file" ]]; then
-    rmdir "$lock_dir" 2>/dev/null || return 0
-  fi
   mkdir "$lock_dir" 2>/dev/null || return 0
-
   generate_title_with_codex "$source" "$cache_file" || true
   rmdir "$lock_dir" 2>/dev/null || true
 }
 
-source_title="$(codex_session_source)"
-cache_key="$(printf "%s" "${CODEX_THREAD_ID:-cwd-$PWD}" | safe_cache_key)"
+source_title="$(codex_session_source 2>/dev/null || true)"
+cache_key="$(printf '%s' "${session_id:-cwd-$effective_cwd}" | safe_cache_key)"
 cache_file="$title_cache_dir/$cache_key.title"
-
-ensure_generated_title "$cache_key" "$source_title"
-
 if [[ -s "$cache_file" ]]; then
-  title_base="$(normalize_title < "$cache_file" | brief_session_title)"
+  title_base="$(normalize_title <"$cache_file" | brief_session_title)"
 else
-  title_base="$(printf "%s" "$source_title" | brief_session_title)"
+  title_base="$(printf '%s' "$source_title" | brief_session_title)"
+fi
+if [[ -z "$title_base" || "$title_base" == 'New Task' ]]; then
+  title_base="$("$HOME/bin/tmux-pane-title" "$effective_cwd" 2>/dev/null || basename "$effective_cwd")"
 fi
 
-if [[ -z "$title_base" || "$title_base" == "New Task" ]]; then
-  title_base="$("$HOME/bin/tmux-pane-title" "$PWD" 2>/dev/null || basename "$PWD")"
-fi
-
+# Apply a deterministic title immediately; generation runs inside the async
+# UserPromptSubmit hook and may refine it later.
 apply_tmux_title "$state" "$title_base"
+ensure_generated_title "$cache_key" "$source_title"
+if [[ -s "$cache_file" ]] && session_still_owns_pane; then
+  title_base="$(normalize_title <"$cache_file" | brief_session_title)"
+  apply_tmux_title "$state" "$title_base"
+fi

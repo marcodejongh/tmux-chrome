@@ -13,6 +13,7 @@ bin/tmux-host-color
 {{ end }}
 
 {{ if not .tmuxChromeFeatures.agentTitles }}
+.codex/hooks.json
 .config/claude/tmux-hooks.json
 bin/claude-apply-tmux-hooks
 bin/claude-tmux-title

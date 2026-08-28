@@ -117,10 +117,13 @@ render_snapshot() {
     function normalize_title(value) {
       value = clean(value)
       sub(/^🔔[[:space:]]*/, "", value)
+      sub(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏][[:space:]]*/, "", value)
       sub(/^[Cc][Oo][Dd][Ee][Xx][[:space:]]*(\[[^]]+\])?[[:space:]]*:[[:space:]]*/, "", value)
       sub(/^[Cc][Ll][Aa][Uu][Dd][Ee][[:space:]]*(\[[^]]+\])?[[:space:]]*:[[:space:]]*/, "", value)
       sub(/^[Rr][Oo][Vv][Oo]([Dd][Ee][Vv])?[[:space:]]*(\[[^]]+\])?[[:space:]]*:[[:space:]]*/, "", value)
       sub(/^\[[Ww][Oo][Rr][Kk][Ii][Nn][Gg]\][[:space:]]*/, "", value)
+      sub(/^\[[^]]*\][[:space:]]*/, "", value)
+      sub(/^([Aa]ction [Rr]equired|[Ww]orking|[Ii]dle|[Aa]ttention)[[:space:]]*\|[[:space:]]*/, "", value)
       return clean(value)
     }
 
@@ -140,7 +143,6 @@ render_snapshot() {
     }
 
     function shorten(value, limit) {
-      value = clean(value)
       if (limit <= 0) return ""
       if (length(value) <= limit) return value
       if (limit <= 3) return substr(value, 1, limit)
@@ -148,7 +150,6 @@ render_snapshot() {
     }
 
     function card_line(left, right, total, available) {
-      left = clean(left)
       right = clean(right)
       if (right == "") return shorten(left, total)
       available = total - length(right) - 2
@@ -254,7 +255,7 @@ preview_pane() {
   local cwd details
 
   [[ -n "$target" ]] || return 0
-  details="$("$tmux_bin" display-message -p -t "$target" '#{session_name}:#{window_index}.#{pane_index}\t#{pane_current_command}\t#{pane_current_path}\t#{@agent_title}\t#{@codex_title}\t#{@claude_title}\t#{@rovo_title}' 2>/dev/null || true)"
+  details="$("$tmux_bin" display-message -p -t "$target" $'#{session_name}:#{window_index}.#{pane_index}\t#{pane_current_command}\t#{pane_current_path}\t#{@agent_title}\t#{@codex_title}\t#{@claude_title}\t#{@rovo_title}' 2>/dev/null || true)"
   cwd="$(printf '%s\n' "$details" | awk -F '\t' '{print $3}')"
   printf '%s\n' "$details" | awk -F '\t' '{
     title=$4; if (title == "") title=$5; if (title == "") title=$6; if (title == "") title=$7
@@ -360,7 +361,7 @@ fi
 list_width=$((client_width * 53 / 100))
 ((list_width >= 44)) || list_width=44
 
-"$tmux_bin" list-panes -aF '#{session_name}\t#{window_index}\t#{pane_index}\t#{window_bell_flag}\t#{window_activity_flag}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}\t#{@agent_title}\t#{@codex_title}\t#{@claude_title}\t#{@rovo_title}\t#{pane_title}\t#{pane_id}\t#{@pane_switcher_last_used}\t#{@agent_session_id}' >"$panes_file"
+"$tmux_bin" list-panes -aF $'#{session_name}\t#{window_index}\t#{pane_index}\t#{window_bell_flag}\t#{window_activity_flag}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}\t#{@agent_title}\t#{@codex_title}\t#{@claude_title}\t#{@rovo_title}\t#{pane_title}\t#{pane_id}\t#{@pane_switcher_last_used}\t#{@agent_session_id}' >"$panes_file"
 awk -F '\t' -v stash="$stash_session" '$1 != stash && $8 != "" && !seen[$8]++ { print $8 }' "$panes_file" >"$paths_file"
 
 if [[ -x "$pr_cache_bin" ]]; then
@@ -380,7 +381,7 @@ if [[ "$search_content" == "1" ]]; then
     fi
     snippet="$("$tmux_bin" capture-pane -p -J -t "$pane_id" -S -"$content_lines" 2>/dev/null | tr '\n\t\r' '   ' | cut -c1-"$content_maxchars" || true)"
     printf '%s\t%s\n' "$pane_id" "$snippet" >>"$content_file"
-  done < <("$tmux_bin" list-panes -aF '#{pane_id}\t#{session_name}\t#{pane_current_command}\t#{@agent_title}\t#{@codex_title}\t#{@claude_title}\t#{@rovo_title}')
+  done < <("$tmux_bin" list-panes -aF $'#{pane_id}\t#{session_name}\t#{pane_current_command}\t#{@agent_title}\t#{@codex_title}\t#{@claude_title}\t#{@rovo_title}')
 fi
 
 export TMUX_SWITCHER_PANES_FILE="$panes_file"
@@ -417,12 +418,10 @@ fzf_args=(
 grep -q -- '--gap' <<<"$fzf_help" && fzf_args+=(--gap=1)
 grep -q -- '--track' <<<"$fzf_help" && fzf_args+=(--track)
 grep -q -- '--id-nth' <<<"$fzf_help" && fzf_args+=(--id-nth=7)
-if grep -q 'reload' <<<"$fzf_help"; then
-  fzf_args+=(--bind="start:reload($script_q --refresh-render)")
-  fzf_args+=(--bind="ctrl-r:reload($script_q --refresh-render --force)")
-else
-  ("$0" --refresh-render >/dev/null 2>&1 &)
-fi
+# reload has been part of fzf since 0.24; the current list remains visible while
+# the replacement command runs, and id-nth/track preserve the selected pane.
+fzf_args+=(--bind="start:reload($script_q --refresh-render)")
+fzf_args+=(--bind="ctrl-r:reload($script_q --refresh-render --force)")
 if [[ "$do_preview" == "1" ]]; then
   fzf_args+=(--preview="$script_q --preview-pane {7}")
   fzf_args+=(--preview-window='right,45%,border-left,follow')

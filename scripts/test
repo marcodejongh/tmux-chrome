@@ -57,7 +57,8 @@ render "$default_data" '.config/alacritty/alacritty.toml' "$test_root/alacritty.
 mkdir -p "$test_root/home/bin"
 cp "$repo_root/bin/executable_tmux-command-palette" "$test_root/home/bin/tmux-command-palette"
 cp "$repo_root/bin/executable_tmux-pane-switcher" "$test_root/home/bin/tmux-pane-switcher"
-chmod +x "$test_root/home/bin/tmux-command-palette" "$test_root/home/bin/tmux-pane-switcher"
+cp "$repo_root/bin/executable_tmux-pr-cache" "$test_root/home/bin/tmux-pr-cache"
+chmod +x "$test_root/home/bin/tmux-command-palette" "$test_root/home/bin/tmux-pane-switcher" "$test_root/home/bin/tmux-pr-cache"
 
 python3 - "$test_root/alacritty.toml" <<'PY'
 import pathlib
@@ -66,6 +67,17 @@ import tomllib
 
 with pathlib.Path(sys.argv[1]).open("rb") as config:
     tomllib.load(config)
+PY
+
+python3 - "$repo_root/dot_codex/hooks.json" <<'PY'
+import json
+import pathlib
+import sys
+
+hooks = json.loads(pathlib.Path(sys.argv[1]).read_text())
+expected = {"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"}
+if set(hooks.get("hooks", {})) != expected:
+    raise SystemExit("Codex hook lifecycle is incomplete")
 PY
 
 if ! HOME="$test_root/home" tmux -L "$tmux_socket" -f "$test_root/tmux.conf" \
@@ -186,7 +198,102 @@ TMUX_BIN="$tmux_wrapper" \
   TMUX_NOTICE_LOG="$notice_log" \
   HOME="$test_root/home" \
   bash "$repo_root/bin/executable_tmux-pane-switcher" --agents-only
-grep -q 'No agent panes found' "$notice_log"
+grep -q 'No live Claude, Codex, or Rovo panes found' "$notice_log"
+
+test_pane="$(tmux -L "$tmux_socket" list-panes -t tmux-chrome-test -F '#{pane_id}' | sed -n '1p')"
+tmux -L "$tmux_socket" set-option -p -t "$test_pane" @agent_title 'codex: Smoke Agent'
+mkdir -p "$test_root/fake-fzf-bin"
+fake_fzf="$test_root/fake-fzf-bin/fzf"
+fzf_capture="$test_root/fzf-capture"
+# shellcheck disable=SC2016
+printf '%s\n' \
+  '#!/bin/sh' \
+  'if [ "${1:-}" = --help ]; then printf "%s\n" "fzf test double"; exit 0; fi' \
+  'tr "\0" "\n" >"$FZF_CAPTURE"' \
+  'exit 130' >"$fake_fzf"
+chmod +x "$fake_fzf"
+PATH="$test_root/fake-fzf-bin:$PATH" \
+  FZF_CAPTURE="$fzf_capture" \
+  TMUX_BIN="$tmux_wrapper" \
+  TMUX_TEST_SOCKET="$tmux_socket" \
+  TMUX_NOTICE_LOG="$notice_log" \
+  HOME="$test_root/home" \
+  bash "$repo_root/bin/executable_tmux-pane-switcher" --agents-only
+grep -Eq '\[ \] CODEX +Smoke Agent' "$fzf_capture"
+tmux -L "$tmux_socket" set-option -pu -t "$test_pane" @agent_title
+
+# Card rendering keeps provider identity separate from stale title prefixes and
+# includes untitled agent processes even before their lifecycle hook has fired.
+card_panes="$test_root/card-panes"
+card_metadata="$test_root/card-metadata"
+card_content="$test_root/card-content"
+card_output="$test_root/card-output"
+printf 'main\t1\t0\t0\t0\told\t/opt/codex\t%s\tclaude: Fix old title\t\t\t\tpane\t%%91\t4\tsession-1\n' "$test_root/repo" >"$card_panes"
+printf 'main\t1\t1\t0\t0\told\tcodex\t%s\t\t\t\t\told\t%%92\t3\t\n' "$test_root/repo" >>"$card_panes"
+printf '%s\t%s\tfeature/cards\t42\tOPEN\tImprove cards\thttps://example.test/42\tfresh\n' "$test_root/repo" "$test_root/repo" >"$card_metadata"
+: >"$card_content"
+TMUX_SWITCHER_PANES_FILE="$card_panes" \
+  TMUX_SWITCHER_METADATA_FILE="$card_metadata" \
+  TMUX_SWITCHER_CONTENT_FILE="$card_content" \
+  TMUX_SWITCHER_CURRENT_PANE='%1' \
+  TMUX_SWITCHER_AGENTS_ONLY=1 \
+  TMUX_SWITCHER_LIST_WIDTH=72 \
+  HOME="$test_root/home" \
+  bash "$repo_root/bin/executable_tmux-pane-switcher" --render-snapshot >"$card_output"
+tr '\0' '\n' <"$card_output" >"$card_output.txt"
+grep -Eq '\[ \] CODEX +Fix old title.*#42 OPEN' "$card_output.txt"
+grep -Eq '\[ \] CODEX +old.*#42 OPEN' "$card_output.txt"
+grep -Eq '^ {4}repo +feature/cards.*main:1.0' "$card_output.txt"
+
+# PR snapshots always use the current local branch, preserve last-good data on
+# GitHub errors, and recover locks left by interrupted refreshes.
+mkdir -p "$test_root/fake-bin" "$test_root/repo" "$test_root/pr-cache"
+fake_gh="$test_root/fake-bin/gh"
+# shellcheck disable=SC2016
+printf '%s\n' \
+  '#!/bin/sh' \
+  'if [ "${GH_FAKE_MODE:-success}" = error ]; then exit 7; fi' \
+  'printf "%b\n" "${GH_FAKE_RECORD:-42\tOPEN\tImprove cards\thttps://example.test/42}"' >"$fake_gh"
+chmod +x "$fake_gh"
+git -C "$test_root/repo" init -q
+git -C "$test_root/repo" -c user.name=Test -c user.email=test@example.test commit --allow-empty -qm init
+git -C "$test_root/repo" branch -M feature/one
+printf '%s\n' "$test_root/repo" >"$test_root/pr-paths"
+PATH="$test_root/fake-bin:$PATH" \
+  TMUX_PR_CACHE_DIR="$test_root/pr-cache" \
+  "$repo_root/bin/executable_tmux-pr-cache" snapshot --refresh "$test_root/pr-paths" >"$test_root/pr-one"
+grep -q $'feature/one\t42\tOPEN\tImprove cards\thttps://example.test/42\tfresh' "$test_root/pr-one"
+
+git -C "$test_root/repo" branch -m feature/two
+TMUX_PR_CACHE_DIR="$test_root/pr-cache" \
+  "$repo_root/bin/executable_tmux-pr-cache" snapshot "$test_root/pr-paths" >"$test_root/pr-two"
+grep -q $'feature/two\t\t\t\t\tmissing' "$test_root/pr-two"
+if grep -q $'\t42\t' "$test_root/pr-two"; then
+  printf '%s\n' 'PR cache leaked metadata from the previous local branch' >&2
+  exit 1
+fi
+
+PATH="$test_root/fake-bin:$PATH" \
+  GH_FAKE_RECORD=$'43\tMERGED\tPrevious fix\thttps://example.test/43' \
+  TMUX_PR_CACHE_DIR="$test_root/pr-cache" \
+  "$repo_root/bin/executable_tmux-pr-cache" snapshot --refresh "$test_root/pr-paths" >"$test_root/pr-three"
+grep -q $'feature/two\t43\tMERGED\tPrevious fix\thttps://example.test/43\tfresh' "$test_root/pr-three"
+
+PATH="$test_root/fake-bin:$PATH" \
+  GH_FAKE_MODE=error \
+  TMUX_PR_CACHE_DIR="$test_root/pr-cache" \
+  "$repo_root/bin/executable_tmux-pr-cache" snapshot --force "$test_root/pr-paths" >"$test_root/pr-error"
+grep -q $'feature/two\t43\tMERGED\tPrevious fix\thttps://example.test/43\terror' "$test_root/pr-error"
+
+cache_entry="$(find "$test_root/pr-cache" -maxdepth 1 -type f ! -name '*.*' -print | sed -n '1p')"
+mkdir "$cache_entry.lock"
+touch -t 200001010000 "$cache_entry.lock"
+PATH="$test_root/fake-bin:$PATH" \
+  GH_FAKE_RECORD=$'44\tOPEN\tRecovered lock\thttps://example.test/44' \
+  TMUX_PR_CACHE_DIR="$test_root/pr-cache" \
+  TMUX_PR_CACHE_LOCK_TTL=1 \
+  "$repo_root/bin/executable_tmux-pr-cache" snapshot --force "$test_root/pr-paths" >"$test_root/pr-lock"
+grep -q $'feature/two\t44\tOPEN\tRecovered lock\thttps://example.test/44\tfresh' "$test_root/pr-lock"
 
 default_managed="$(chezmoi --source "$repo_root" --destination "$test_root/home" \
   --override-data "$default_data" managed)"
@@ -199,6 +306,11 @@ if grep -q 'bin/claude-tmux-title' <<<"$default_managed"; then
   exit 1
 fi
 grep -q 'bin/claude-tmux-title' <<<"$all_managed"
+if grep -q '^\.codex/hooks\.json$' <<<"$default_managed"; then
+  printf '%s\n' 'Codex hooks unexpectedly enabled by default' >&2
+  exit 1
+fi
+grep -q '^\.codex/hooks\.json$' <<<"$all_managed"
 grep -q 'bin/tmux-host-color' <<<"$all_managed"
 if grep -q 'git-worktree-reshape' <<<"$default_managed"; then
   printf '%s\n' 'Git worktree helpers unexpectedly enabled by default' >&2
