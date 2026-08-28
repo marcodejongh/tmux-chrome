@@ -5,6 +5,7 @@
 .chezmoiscripts/run_onchange_after_41-tmux-plugins.sh.tmpl
 .chezmoiscripts/run_onchange_after_50-claude-tmux-hooks.sh.tmpl
 tmux_chrome_mirror/
+dot_codex/hooks.json
 bin/executable_claude-apply-tmux-hooks
 bin/executable_claude-tmux-title
 bin/executable_codex-tmux-title

@@ -81,10 +81,22 @@ gwn() {
     fi
 
     local name="${1:-wt-$(date +%Y%m%d-%H%M%S)}"
-    local target branch main_sha
+    local target branch main_sha source_sparse_enabled source_sparse_cone source_sparse_index source_sparse_patterns
+    local -a sparse_checkout_set_args
 
     _git_worktree_validate_name "$name" "usage: gwn [worktree-name]" || return
     _git_worktree_resolve_repository || return 1
+
+    source_sparse_enabled=false
+    if [[ "$(command git config --bool core.sparseCheckout 2>/dev/null)" == "true" ]]; then
+        source_sparse_enabled=true
+        source_sparse_cone=$(command git config --bool core.sparseCheckoutCone 2>/dev/null)
+        source_sparse_index=$(command git config --bool index.sparse 2>/dev/null)
+        source_sparse_patterns=$(command git sparse-checkout list) || {
+            echo "couldn't read the current worktree's sparse-checkout patterns" >&2
+            return 1
+        }
+    fi
 
     target="$_git_worktree_group/$name"
     if [[ -e "$target" ]]; then
@@ -95,7 +107,32 @@ gwn() {
     branch=$(_git_worktree_default_branch) || return 1
     _git_worktree_git fetch origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" || return 1
     main_sha=$(_git_worktree_git rev-parse --verify "refs/remotes/origin/${branch}^{commit}") || return 1
-    _git_worktree_git worktree add --detach "$target" "$main_sha" || return 1
+
+    if [[ "$source_sparse_enabled" == "true" ]]; then
+        _git_worktree_git worktree add --no-checkout --detach "$target" "$main_sha" || return 1
+
+        sparse_checkout_set_args=(--stdin)
+        if [[ "$source_sparse_cone" == "true" ]]; then
+            sparse_checkout_set_args=(--cone "${sparse_checkout_set_args[@]}")
+        else
+            sparse_checkout_set_args=(--no-cone "${sparse_checkout_set_args[@]}")
+        fi
+        if [[ "$source_sparse_index" == "true" ]]; then
+            sparse_checkout_set_args=(--sparse-index "${sparse_checkout_set_args[@]}")
+        else
+            sparse_checkout_set_args=(--no-sparse-index "${sparse_checkout_set_args[@]}")
+        fi
+
+        if ! print -r -- "$source_sparse_patterns" |
+            command git -C "$target" sparse-checkout set "${sparse_checkout_set_args[@]}"; then
+            echo "couldn't apply sparse-checkout patterns to $target" >&2
+            return 1
+        fi
+        command git -C "$target" checkout --detach "$main_sha" || return 1
+    else
+        _git_worktree_git worktree add --detach "$target" "$main_sha" || return 1
+    fi
+
     builtin cd -- "$target" || return 1
 }
 
