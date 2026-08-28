@@ -41,7 +41,7 @@
           {
             "type": "command",
             "command": "$HOME/bin/codex-tmux-title clear",
-            "timeout": 10
+            "timeout": 3
           }
         ]
       }

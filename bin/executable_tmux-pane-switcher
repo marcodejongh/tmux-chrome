@@ -358,7 +358,10 @@ else
   client_width="$("$tmux_bin" display-message -p '#{client_width}' 2>/dev/null || true)"
 fi
 [[ "$client_width" =~ ^[0-9]+$ ]] || client_width=160
-list_width=$((client_width * 53 / 100))
+# The popup is 98% of the client. With a 55% preview, the selector receives
+# roughly 44%; keep its renderer slightly narrower so fzf never clips the
+# right-aligned PR badge at the preview border.
+list_width=$((client_width * 42 / 100))
 ((list_width >= 44)) || list_width=44
 
 "$tmux_bin" list-panes -aF $'#{session_name}\t#{window_index}\t#{pane_index}\t#{window_bell_flag}\t#{window_activity_flag}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}\t#{@agent_title}\t#{@codex_title}\t#{@claude_title}\t#{@rovo_title}\t#{pane_title}\t#{pane_id}\t#{@pane_switcher_last_used}\t#{@agent_session_id}' >"$panes_file"
@@ -424,7 +427,7 @@ fzf_args+=(--bind="start:reload($script_q --refresh-render)")
 fzf_args+=(--bind="ctrl-r:reload($script_q --refresh-render --force)")
 if [[ "$do_preview" == "1" ]]; then
   fzf_args+=(--preview="$script_q --preview-pane {7}")
-  fzf_args+=(--preview-window='right,45%,border-left,follow')
+  fzf_args+=(--preview-window='right,55%,border-left,follow')
 fi
 
 selection=''

@@ -78,6 +78,9 @@ hooks = json.loads(pathlib.Path(sys.argv[1]).read_text())
 expected = {"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"}
 if set(hooks.get("hooks", {})) != expected:
     raise SystemExit("Codex hook lifecycle is incomplete")
+session_end = hooks["hooks"]["SessionEnd"][0]["hooks"][0]
+if session_end.get("timeout") != 3:
+    raise SystemExit("Codex SessionEnd hook timeout must not exceed 3 seconds")
 PY
 
 if ! HOME="$test_root/home" tmux -L "$tmux_socket" -f "$test_root/tmux.conf" \
@@ -228,22 +231,23 @@ card_panes="$test_root/card-panes"
 card_metadata="$test_root/card-metadata"
 card_content="$test_root/card-content"
 card_output="$test_root/card-output"
-printf 'main\t1\t0\t0\t0\told\t/opt/codex\t%s\tclaude: Fix old title\t\t\t\tpane\t%%91\t4\tsession-1\n' "$test_root/repo" >"$card_panes"
+printf 'main\t1\t0\t0\t0\told\t/opt/codex\t%s\tclaude: Fix old title with a deliberately long overflowing description\t\t\t\tpane\t%%91\t4\tsession-1\n' "$test_root/repo" >"$card_panes"
 printf 'main\t1\t1\t0\t0\told\tcodex\t%s\t\t\t\t\told\t%%92\t3\t\n' "$test_root/repo" >>"$card_panes"
-printf '%s\t%s\tfeature/cards\t42\tOPEN\tImprove cards\thttps://example.test/42\tfresh\n' "$test_root/repo" "$test_root/repo" >"$card_metadata"
+printf '%s\t%s\tfeature/cards-with-a-name-that-overflows\t123456\tMERGED\tImprove cards\thttps://example.test/123456\tfresh\n' "$test_root/repo" "$test_root/repo" >"$card_metadata"
 : >"$card_content"
 TMUX_SWITCHER_PANES_FILE="$card_panes" \
   TMUX_SWITCHER_METADATA_FILE="$card_metadata" \
   TMUX_SWITCHER_CONTENT_FILE="$card_content" \
   TMUX_SWITCHER_CURRENT_PANE='%1' \
   TMUX_SWITCHER_AGENTS_ONLY=1 \
-  TMUX_SWITCHER_LIST_WIDTH=72 \
+  TMUX_SWITCHER_LIST_WIDTH=58 \
   HOME="$test_root/home" \
   bash "$repo_root/bin/executable_tmux-pane-switcher" --render-snapshot >"$card_output"
-tr '\0' '\n' <"$card_output" >"$card_output.txt"
-grep -Eq '\[ \] CODEX +Fix old title.*#42 OPEN' "$card_output.txt"
-grep -Eq '\[ \] CODEX +old.*#42 OPEN' "$card_output.txt"
-grep -Eq '^ {4}repo +feature/cards.*main:1.0' "$card_output.txt"
+perl -0ne '@field = split(/\t/, $_, 9); print "$field[7]\n" if defined $field[7]' "$card_output" >"$card_output.txt"
+grep -Eq '\[ \] CODEX +Fix old title.*\.\.\..*#123456 MERGED$' "$card_output.txt"
+grep -Eq '\[ \] CODEX +old.*#123456 MERGED$' "$card_output.txt"
+grep -Eq '^ {4}repo +feature/.*\.\.\..*main:1.0$' "$card_output.txt"
+awk 'length($0) > 58 { exit 1 }' "$card_output.txt"
 
 # PR snapshots always use the current local branch, preserve last-good data on
 # GitHub errors, and recover locks left by interrupted refreshes.
