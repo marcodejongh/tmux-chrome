@@ -6,10 +6,15 @@ pr_cache_bin="${TMUX_PR_CACHE_BIN:-$HOME/bin/tmux-pr-cache}"
 stash_session="${TMUX_UNDO_CLOSE_SESSION:-__tmux_closed__}"
 content_lines="${TMUX_SWITCHER_CONTENT_LINES:-500}"
 content_maxchars="${TMUX_SWITCHER_CONTENT_MAXCHARS:-8000}"
+tmux_field_separator="TMUXCHROMEFIELD$$_"
 tmp_files=()
 
 [[ "$content_lines" =~ ^[1-9][0-9]*$ ]] || content_lines=500
 [[ "$content_maxchars" =~ ^[1-9][0-9]*$ ]] || content_maxchars=8000
+
+decode_tmux_fields() {
+  awk -v separator="$tmux_field_separator" '{ gsub(separator, "\t"); print }'
+}
 
 cleanup() {
   if [[ "${#tmp_files[@]}" -gt 0 ]]; then
@@ -252,10 +257,11 @@ refresh_and_render() {
 preview_pane() {
   local target="${1:-}"
   local metadata_file="${TMUX_SWITCHER_METADATA_FILE:-}"
-  local cwd details
+  local cwd details preview_format
 
   [[ -n "$target" ]] || return 0
-  details="$("$tmux_bin" display-message -p -t "$target" $'#{session_name}:#{window_index}.#{pane_index}\t#{pane_current_command}\t#{pane_current_path}\t#{@agent_title}\t#{@codex_title}\t#{@claude_title}\t#{@rovo_title}' 2>/dev/null || true)"
+  preview_format="#{session_name}:#{window_index}.#{pane_index}${tmux_field_separator}#{pane_current_command}${tmux_field_separator}#{pane_current_path}${tmux_field_separator}#{@agent_title}${tmux_field_separator}#{@codex_title}${tmux_field_separator}#{@claude_title}${tmux_field_separator}#{@rovo_title}"
+  details="$("$tmux_bin" display-message -p -t "$target" "$preview_format" 2>/dev/null | decode_tmux_fields || true)"
   cwd="$(printf '%s\n' "$details" | awk -F '\t' '{print $3}')"
   printf '%s\n' "$details" | awk -F '\t' '{
     title=$4; if (title == "") title=$5; if (title == "") title=$6; if (title == "") title=$7
@@ -364,7 +370,8 @@ fi
 list_width=$((client_width * 42 / 100))
 ((list_width >= 44)) || list_width=44
 
-"$tmux_bin" list-panes -aF $'#{session_name}\t#{window_index}\t#{pane_index}\t#{window_bell_flag}\t#{window_activity_flag}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}\t#{@agent_title}\t#{@codex_title}\t#{@claude_title}\t#{@rovo_title}\t#{pane_title}\t#{pane_id}\t#{@pane_switcher_last_used}\t#{@agent_session_id}' >"$panes_file"
+pane_format="#{session_name}${tmux_field_separator}#{window_index}${tmux_field_separator}#{pane_index}${tmux_field_separator}#{window_bell_flag}${tmux_field_separator}#{window_activity_flag}${tmux_field_separator}#{window_name}${tmux_field_separator}#{pane_current_command}${tmux_field_separator}#{pane_current_path}${tmux_field_separator}#{@agent_title}${tmux_field_separator}#{@codex_title}${tmux_field_separator}#{@claude_title}${tmux_field_separator}#{@rovo_title}${tmux_field_separator}#{pane_title}${tmux_field_separator}#{pane_id}${tmux_field_separator}#{@pane_switcher_last_used}${tmux_field_separator}#{@agent_session_id}"
+"$tmux_bin" list-panes -aF "$pane_format" | decode_tmux_fields >"$panes_file"
 awk -F '\t' -v stash="$stash_session" '$1 != stash && $8 != "" && !seen[$8]++ { print $8 }' "$panes_file" >"$paths_file"
 
 if [[ -x "$pr_cache_bin" ]]; then
@@ -374,6 +381,7 @@ elif command -v tmux-pr-cache >/dev/null 2>&1; then
 fi
 
 if [[ "$search_content" == "1" ]]; then
+  content_pane_format="#{pane_id}${tmux_field_separator}#{session_name}${tmux_field_separator}#{pane_current_command}${tmux_field_separator}#{@agent_title}${tmux_field_separator}#{@codex_title}${tmux_field_separator}#{@claude_title}${tmux_field_separator}#{@rovo_title}"
   while IFS=$'\t' read -r pane_id pane_session pane_command agent codex claude rovo; do
     [[ -n "$pane_id" && "$pane_session" != "$stash_session" ]] || continue
     if [[ "$agents_only" == "1" ]]; then
@@ -384,7 +392,7 @@ if [[ "$search_content" == "1" ]]; then
     fi
     snippet="$("$tmux_bin" capture-pane -p -J -t "$pane_id" -S -"$content_lines" 2>/dev/null | tr '\n\t\r' '   ' | cut -c1-"$content_maxchars" || true)"
     printf '%s\t%s\n' "$pane_id" "$snippet" >>"$content_file"
-  done < <("$tmux_bin" list-panes -aF $'#{pane_id}\t#{session_name}\t#{pane_current_command}\t#{@agent_title}\t#{@codex_title}\t#{@claude_title}\t#{@rovo_title}')
+  done < <("$tmux_bin" list-panes -aF "$content_pane_format" | decode_tmux_fields)
 fi
 
 export TMUX_SWITCHER_PANES_FILE="$panes_file"

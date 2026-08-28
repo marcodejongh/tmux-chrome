@@ -50,8 +50,15 @@ cache_field() {
 
 file_mtime() {
   local path="$1"
+  local modified
 
-  stat -f '%m' "$path" 2>/dev/null || stat -c '%Y' "$path" 2>/dev/null || return 1
+  if modified="$(stat -f '%m' "$path" 2>/dev/null)" && [[ "$modified" =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "$modified"
+  elif modified="$(stat -c '%Y' "$path" 2>/dev/null)" && [[ "$modified" =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "$modified"
+  else
+    return 1
+  fi
 }
 
 age_seconds() {
